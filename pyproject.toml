@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "libretto"
+version = "0.1.0"
+description = "Mutational signature matching, refitting and calibration"
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = ["numpy>=1.26", "scipy>=1.13"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+calibration = ["cornetto>=0.1,<0.2"]
+
+[project.scripts]
+libretto = "libretto.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
