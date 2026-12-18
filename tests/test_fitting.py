@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from libretto import fitting
+from libretto import fitting, numerics
 from libretto.data import Matrix
 from libretto.fitting import (BootstrapError, NoPanelError, UnavailableError,
                               build_panel, fit, match, refit)
@@ -19,7 +19,9 @@ def padded(x):
 def test_reentry_and_scale():
     C = np.array([[3, 1, 1], [7, 5, 6], [2, 6, 5]]) / 12
     x = np.array([21, 7, 14])
-    assert_allclose(nnls(C, x), [15, 15, 0], atol=1e-12)
+    h, z = nnls(C, x)
+    assert_allclose(h, [15, 15, 0], atol=1e-12)
+    assert_array_equal(z, C @ h)
     basic = fit(x, C, cutoff=0.005)
     assert basic.selected == ((0, 2),)
     assert [v[:2] for v in basic.diagnostics.fits[0].moves] == [("delete", 1), ("add", 2)]
@@ -67,15 +69,15 @@ def test_forward_equal_gain_and_no_iteration_capacity(monkeypatch):
 
 
 def test_invalid_trials_and_immediate_reversal(monkeypatch):
-    original = fitting.nnls
+    original = numerics._project
 
-    def invalid(M, x, **kwargs):
-        return np.array([np.nan]) if M.shape[1] == 1 else original(M, x, **kwargs)
+    def invalid(M, x):
+        return (np.full(2, np.nan), 0.) if M.shape[1] == 2 else original(M, x)
 
     with monkeypatch.context() as context:
-        context.setattr(fitting, "nnls", invalid)
+        context.setattr(numerics, "_project", invalid)
         with pytest.raises(ArithmeticError, match="invalid NNLS"):
-            fit([1, 1], np.eye(2))
+            fit([1, 1, 1], np.eye(3))
     # The restored basis reuses its pre-deletion score. Inject a reversed
     # gain at candidate selection rather than forcing a redundant fourth solve.
     def reverse(trials, key):
@@ -255,8 +257,9 @@ def test_nonunique_support_and_kkt():
     for size in (1, 4, 7, 15):
         M = rng.random((12, size))
         x = rng.random(12)
-        h = nnls(M, x)
-        g = M.T @ (M @ h - x)
+        h, z = nnls(M, x)
+        assert_array_equal(z, M @ h)
+        g = M.T @ (z - x)
         assert (h >= 0).all() and (g >= -1e-12).all()
         assert_allclose(h * g, 0, atol=1e-12)
 
@@ -299,7 +302,7 @@ def test_exact_ranks_and_single_draw():
     X = np.r_[0, 0, np.ones(39)]
     ranks = fitting._ranks(len(X), .95)
     assert ranks[0] == (1, 39)
-    assert_array_equal(fitting._bounds(X, ranks), [0, 1])
+    assert_array_equal(fitting._bounds_in_place(X, ranks), [0, 1])
     result = refit([1, 0], np.eye(2), draws=1, level="0.94999999999999999")
     assert result.bootstrap.level == .95
     assert_array_equal(result.bootstrap.intervals.exposures[:, :, 0], [[1, 0], [1, 0]])

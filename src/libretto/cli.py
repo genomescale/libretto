@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import (build_panel, calibrate, calibrate_cohort, fingerprint, fit,
                load, match, read_matrix, refit, save)
-from .storage import _dump, read_json
+from .storage import _check_destination, _dump, read_json
 
 
 def parser():
@@ -125,13 +125,13 @@ def main(argv=None):
     args = vars(root.parse_args(argv))
     command, out = args.pop("command"), args.pop("out")
     try:
+        destination = _check_destination(out)
         if command == "panel":
             saved = load(args.pop("match"))
             for key in ("components", "base"):
                 if key in args:
                     args[key] = _ordered(args[key], key)
             panel = build_panel(saved, **args)
-            destination = Path(out)
             destination.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
                 staged = Path(scratch) / "panel.json"
@@ -146,7 +146,7 @@ def main(argv=None):
             if not isinstance(config, dict):
                 raise ValueError("settings must be a JSON object")
             result = _run(command, config | args)
-            save(result, out)
+            save(result, destination)
             for warning in result.warnings:
                 print(f"warning: {warning}", file=sys.stderr)
         print(out)

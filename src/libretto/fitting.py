@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence, Set
 from fractions import Fraction
-from math import fsum, hypot, isfinite
+from math import fsum, hypot, inf, isfinite
 from numbers import Integral, Real
 from typing import Literal
 
@@ -253,17 +253,15 @@ def _projection(C, x, subset, alternatives=None, *, target_mass=None):
     M = C[:, subset]
     other = [] if alternatives is not None else None
     try:
-        h = nnls(M, x, check_support=other is not None, alternatives=other,
-                 target_mass=target_mass)
+        h, z = nnls(M, x, check_support=other is not None, alternatives=other,
+                    target_mass=target_mass)
     except ArithmeticError as exc:
         raise ArithmeticError(f"projection on subset {subset}: {exc}") from exc
-    if h.shape != (len(subset),) or not np.isfinite(h).all() or (h < 0).any():
-        raise ArithmeticError(f"invalid NNLS solution on subset {subset}")
     if other:
         alternatives.append(dict(subset=subset, positive=tuple(i for i, a in zip(subset, h) if a > 0),
                                  alternatives=[tuple(subset[i] for i in alt) for alt in other]))
-    z = M @ h
-    if not z.any():
+    mass = z.sum()
+    if mass == 0:
         # An occupied row with positive coverage gives a strict descent
         # direction at zero, even if a rounded dot product vanished.
         if not np.any(M[x > 0] > 0):
@@ -271,13 +269,13 @@ def _projection(C, x, subset, alternatives=None, *, target_mass=None):
         if alternatives is None:
             return _projection(C, x, subset, [], target_mass=target_mass)
         raise ArithmeticError(f"unresolved zero NNLS projection for supported subset {subset}")
-    if not np.isfinite(z).all() or (z < 0).any() or not isfinite(z.sum()):
+    if not isfinite(mass):
         raise ArithmeticError(f"invalid fitted intensities on subset {subset}")
-    return h, z
+    return h, z, mass
 
 
-def _score(z, target_probabilities):
-    q = np.maximum(z / z.sum(), _FLOOR)
+def _score(z, mass, target_probabilities):
+    q = np.maximum(z / mass, _FLOOR)
     score = float(target_probabilities @ np.log(q / q.sum()))
     if not isfinite(score):
         raise ArithmeticError("nonfinite projected log score")
@@ -287,12 +285,12 @@ def _score(z, target_probabilities):
 def _search(C, x, total, cutoff, alternatives):
     """Eligible columns stay in offered order even when reintroduced."""
     indices = tuple(range(C.shape[1]))
-    h, start = _projection(C, x, indices, alternatives, target_mass=total)
+    h, start, mass = _projection(C, x, indices, alternatives, target_mass=total)
     subset = tuple(j for j in indices if h[j] > 0)
     initial = set(subset)
     overlap = (C[x > 0] > 0).any(axis=0)
     probabilities = x / total
-    full = _score(start, probabilities)
+    full = _score(start, mass, probabilities)
 
     def trials(subset, current, *, deleting, deleted=None, prior=None):
         for j in indices:
@@ -310,11 +308,14 @@ def _search(C, x, total, cutoff, alternatives):
                 _projection(C, x, trial)
                 value = current
             else:
-                _, z = _projection(C, x, trial, target_mass=total)
-                value = _score(z, probabilities)
+                _, z, fitted = _projection(C, x, trial, target_mass=total)
+                value = _score(z, fitted, probabilities)
             yield (current - value if deleting else value - current), j, trial, value
 
     current = full
+    # As the cutoff increases, only rejected deletions and accepted additions
+    # can change the path. Recheck either decision at its boundary.
+    limit = inf
     moves = []
     for iteration in range(1, _LIMIT + 1):
         deleted, prior = None, current
@@ -324,6 +325,8 @@ def _search(C, x, total, cutoff, alternatives):
                 deleted = j
                 subset, current = trial, value
                 moves.append(("delete", j, loss))
+            else:
+                limit = min(limit, loss)
         if len(subset) < len(indices):
             additions = trials(subset, current, deleting=False, deleted=deleted, prior=prior)
             gain, j, trial, value = max(additions, key=lambda r: r[0])
@@ -332,9 +335,10 @@ def _search(C, x, total, cutoff, alternatives):
                     raise ArithmeticError("immediate reversal of a deletion")
                 subset, current = trial, value
                 moves.append(("add", j, gain))
+                limit = min(limit, gain)
                 continue
         if deleted is None:
-            return subset, iteration, moves
+            return subset, iteration, moves, limit
     raise ArithmeticError(f"sparse search exceeded {_LIMIT} iterations")
 
 
@@ -351,7 +355,7 @@ def _cleanup(C, x, total, h, alternatives):
         h[[j for j, _, _ in removed]] = 0
         keep = tuple(np.flatnonzero(h).tolist())
         if keep:
-            h[list(keep)], _ = _projection(C, x, keep, alternatives, target_mass=total)
+            h[list(keep)], _, _ = _projection(C, x, keep, alternatives, target_mass=total)
     return h, removed
 
 
@@ -367,13 +371,13 @@ def _cosine(x, z):
 
 def _target(C, x, total, panel, cutoff, connections, cleanup, *, audit=True):
     alternatives = []
-    selected, iterations, moves = _search(C, x, total, cutoff, alternatives)
+    selected, iterations, moves, limit = _search(C, x, total, cutoff, alternatives)
     eligible = selected
     if connections:
         partners = _connected({panel[j] for j in selected}, panel)
         eligible = tuple(j for j, key in enumerate(panel) if j in selected or key in partners)
     h = np.zeros(len(panel))
-    h[list(eligible)], _ = _projection(C, x, eligible, alternatives, target_mass=total)
+    h[list(eligible)], _, _ = _projection(C, x, eligible, alternatives, target_mass=total)
     removed = ()
     if cleanup:
         before = tuple((key, a) for key, a in zip(panel, h) if a > 0)
@@ -393,7 +397,7 @@ def _target(C, x, total, panel, cutoff, connections, cleanup, *, audit=True):
         if cleanup:
             info.update(before_cleanup=before, removals=[
                 dict(reference=panel[j], mass=mass, peak_ratio=ratio) for j, mass, ratio in removed])
-    return h, z, cosine, info, alternatives
+    return h, z, cosine, info, alternatives, limit
 
 
 def _fractions(h):
@@ -442,7 +446,8 @@ def _validate_burdens(X, supplied):
 
 
 def _observed(operation, X, C, panel, cutoff, connections, channel_system,
-              *, cleanup=False, units="input", burdens=None, draws=0, evidence_ids=None):
+              *, cleanup=False, units="input", burdens=None, draws=0, evidence_ids=None,
+              reuse=None):
     X, C = matrix(X, vector=True), matrix(C)
     warnings = []
     if evidence_ids is None:
@@ -491,7 +496,16 @@ def _observed(operation, X, C, panel, cutoff, connections, channel_system,
     for k, (target, x) in enumerate(zip(X.cols, values.T)):
         try:
             total = observed[k] if burdens is None else burdens[k]
-            h, z, cosine, info, alternatives = _target(basis, x, total, offered, cutoff, expand, cleanup)
+            # Each calibration grid owns one entry per target for its fixed
+            # ordered basis. Rebuild reports and warnings at every cutoff.
+            saved = reuse.get(k) if reuse is not None else None
+            if saved is not None and saved[0] <= cutoff < saved[1]:
+                h, z, cosine, info, alternatives = saved[2]
+            else:
+                h, z, cosine, info, alternatives, limit = _target(
+                    basis, x, total, offered, cutoff, expand, cleanup)
+                if reuse is not None:
+                    reuse[k] = cutoff, limit, (h, z, cosine, info, alternatives)
             H[indices, k] = h
             reconstruction[:, k] = z
             if refitting:
@@ -562,12 +576,13 @@ def _ranks(count, level):
     return (outer, inner, float(w)) if w <= Fraction(1, 2) else (inner, outer, float(1-w))
 
 
-def _bounds(values, ranks):
+def _bounds_in_place(values, ranks):
+    """Partition a finished specimen's disposable draw buffer along its first axis."""
     outer, inner, weight = ranks
+    values.partition(sorted(set(outer + (inner or ()))), axis=0)
     if inner is None:
-        return np.partition(values, sorted(set(outer)), axis=0)[list(outer)]
-    ordered = np.partition(values, sorted(set(outer + inner)), axis=0)
-    a, b = ordered[list(outer)], ordered[list(inner)]
+        return values[list(outer)]
+    a, b = values[list(outer)], values[list(inner)]
     bounds = a + weight * (b - a)
     # Very narrow intervals can interpolate the same central pair from
     # opposite ends. At the rounded midpoint use one evaluation for both.
@@ -584,8 +599,9 @@ def _bootstrap(X, C, observed):
     ranks = _ranks(count, level)
     indices = [C.cols.index(key) for key in observed.panel]
     basis = C.values[:, indices]
+    assignment_columns = slice(None) if observed.panel == C.cols else indices
     frequencies = np.empty_like(observed.H)
-    bounds, retained = {}, {}
+    intervals, retained = {}, {}
     warnings = list(observed.warnings)
     for k, (key, x) in enumerate(zip(X.cols, X.values.T)):
         n = observed.burdens[k]
@@ -613,7 +629,7 @@ def _bootstrap(X, C, observed):
                     for field in ("exposures", "reconstruction", "cosines", "fractions", "assignments"):
                         draws[field][i] = draws[field][source]
                 else:
-                    h, z, cosine, _, alternatives = _target(
+                    h, z, cosine, _, alternatives, _ = _target(
                         basis, sample.astype(float), n, observed.panel, observed.cutoff,
                         observed.connections, False, audit=False)
                     H = draws["exposures"][i]
@@ -637,24 +653,27 @@ def _bootstrap(X, C, observed):
         draws["residuals"] = draws["counts"] - draws["reconstruction"]
         frequencies[:, k] = draws["positive"].mean(axis=0)
         for name, array in draws.items():
-            if name == "assignments" and observed.panel != C.cols:
-                limits = np.zeros((2, *C.shape))
-                limits[..., indices] = _bounds(array, ranks)
-                bounds.setdefault(name, []).append(limits)
+            # Preserve draw order before partitioning the per-specimen buffer.
+            # Only the offered assignment columns occupy that buffer.
+            if name == "assignments":
                 if retain:
                     if name not in retained:
                         retained[name] = np.zeros((X.shape[1], count, *C.shape))
-                    retained[name][k][..., indices] = array
+                    retained[name][k][..., assignment_columns] = array
+                if name not in intervals:
+                    intervals[name] = np.zeros((2, X.shape[1], *C.shape))
+                intervals[name][:, k][..., assignment_columns] = _bounds_in_place(array, ranks)
                 continue
-            if name not in ("positive", "cosines"):
-                bounds.setdefault(name, []).append(_bounds(array, ranks))
             if retain:
                 if name not in retained:
                     retained[name] = np.empty((X.shape[1], *array.shape), dtype=array.dtype)
                 retained[name][k] = array
-    intervals = {name: np.stack(series, axis=1 if name == "assignments" else -1)
-                 for name, series in bounds.items()}
-    for array in retained.values():
+            if name not in ("positive", "cosines"):
+                limits = _bounds_in_place(array, ranks)
+                if name not in intervals:
+                    intervals[name] = np.empty((*limits.shape, X.shape[1]), dtype=limits.dtype)
+                intervals[name][..., k] = limits
+    for array in (*intervals.values(), *retained.values()):
         array.flags.writeable = False
     return Record(count=count, level=level, seed=seed, frequencies=frequencies,
                   intervals=intervals, draws=retained if retain else None), warnings

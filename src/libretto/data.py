@@ -7,6 +7,7 @@ import math
 import platform
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
+from functools import cache
 from importlib.metadata import version
 from numbers import Integral, Rational
 from types import MappingProxyType
@@ -21,12 +22,14 @@ PACKAGE = __package__.split('.')[0]
 __version__ = "0.1.0"
 
 
+@cache
+def _library_versions():
+    return tuple((name, version(name)) for name in ("numpy", "scipy"))
+
+
 def provenance() -> dict:
-    libraries = ["numpy", "scipy"]
-    if PACKAGE == "cornetto":
-        libraries += ["numba", "llvmlite", "threadpoolctl"]
     return dict(package=PACKAGE, version=__version__, python=platform.python_version(),
-                build=platform.platform(), libraries={k: version(k) for k in libraries},
+                build=platform.platform(), libraries=dict(_library_versions()),
                 solver=SOLVER, arithmetic="binary64")
 
 
@@ -214,6 +217,9 @@ def matrix(x: Matrix | ArrayLike, *, vector: bool = False) -> Matrix:
 
 
 def burdens(m: Matrix, *, integer: bool = False) -> tuple[int | float, ...]:
+    # Nonnegative integer entries with this bound sum exactly in any order.
+    if m.values.max() <= 2**53 // m.shape[0] and np.equal(m.values, np.floor(m.values)).all():
+        return tuple(map(int, m.values.sum(axis=0)))
     result = []
     for i, col in enumerate(m.values.T):
         if np.equal(col, np.floor(col)).all():

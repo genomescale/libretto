@@ -5,6 +5,58 @@ arm64 with Python 3.12.2, NumPy 2.5.5, SciPy 1.18.1 and Numba 0.68.1.
 Timing and peak resident memory depend on concurrent load, process layout
 and allocator behavior.
 
+## Current implementation
+
+Each [NNLS solve](../src/libretto/numerics.py) returns both coefficients
+and checked fitted intensities. Scoring uses these intensities and their
+total. Refinement recomputes the intensities. Libretto caches the NumPy
+and SciPy versions per process and returns a fresh metadata mapping for
+each analysis. Nonnegative integral counts use a vectorized reduction
+when the largest entry times the channel count is at most 2⁵³. Other
+integer totals use exact integer addition and fractional totals use
+`math.fsum`.
+
+The following medians compare the implementation at `d5a667c` with these
+changes, [reuse across calibration cutoffs](calibration.md) and the
+bootstrap storage changes below. The two versions ran in alternating
+order with one native thread and the same Cornetto build (`98c404e`).
+There were six warm runs per version, except for two at the usual
+stopping settings. Times exclude input generation and panel preparation.
+
+| Synthetic workload | Earlier ms | Updated ms |
+| --- | ---: | ---: |
+| Fit six specimens against 101 references | 627 | 561 |
+| Match four profiles | 305 | 266 |
+| Refit on eight references, no draws | 7.62 | 4.97 |
+| Refit with 100 draws per specimen, summaries | 375 | 314 |
+| Refit with 100 draws per specimen, retained draws | 379 | 319 |
+| Calibrate over 15 cutoffs, ten discovery sweeps | 340 | 211 |
+| Calibrate over 15 cutoffs, usual stopping settings | 4,960 | 4,681 |
+
+The fixed-cutoff inputs come from [the SBS96 generator](../benchmarks/benchmark.py).
+Both calibrations used the [grid example](../benchmarks/reuse.py) with 12
+specimens, 12 references, rank four and two replicates. The longer case
+omitted the ten-iteration cap for both observed and simulated discoveries.
+The short grid needed 182 sparse searches instead of 324, with the same
+22 simulations. The longer grid needed 208 instead of 336, with the same
+23 simulations. Each comparison checked all returned fields, simulated
+counts, fitted burden ranges and child seeds in a separate verification run.
+The [cutoff tests](../tests/test_cutoff_reuse.py) cover equalities and
+adjacent representable values.
+
+Bootstrap interval arrays are allocated once in their final shapes.
+Libretto copies any requested draws into their final positions before
+partitioning the per-specimen buffers in place. It then marks the
+completed arrays read-only. With 256 SBS96 specimens, 101 references,
+the first two references offered and four draws per specimen, median
+peak resident memory fell from 253 to 173 MiB. These were two fresh
+processes per version. Interval shapes, dtypes and bytes matched.
+
+The remaining comparisons document earlier experiments that led to the
+current design. In particular, the first-cutoff experiment below tests
+sharing fits between two searches. The current implementation only
+reuses results within one search.
+
 ## Repeating the comparisons
 
 Run from the shared workspace root on macOS or Linux. The bootstrap cases

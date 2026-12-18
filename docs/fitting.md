@@ -48,7 +48,10 @@ to the cutoff leaves the set unchanged. The final coefficients can sum to
 a different total than the observations. Basic fitting allows partial channel
 coverage and arbitrary positive-total targets, including fractional inputs.
 
-The search solves every changed basis. A trial containing the initial
+Each solve returns its checked coefficients and fitted spectrum together.
+The score uses that spectrum and its checked total. When exact refinement
+changes the coefficients, the solver recomputes the fitted spectrum before
+scoring. The search solves every changed basis. A trial containing the initial
 positive support attains the full projection, so it uses the full score.
 Adding a reference with zero probability on every occupied channel leaves
 the current projection unchanged. Only the immediate reversal of a deletion

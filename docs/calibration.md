@@ -71,12 +71,25 @@ Verification reports `full` for the verified original population or
 The searches use `libretto.DEFAULT_GRID` unless given a nonempty, strictly
 increasing sequence of finite nonnegative cutoffs. Pass the mode as a
 scalar string. `mode="matching"` stops after the first search. The default
-`mode="full"` holds the winning ordered
-panel fixed while evaluating each refit cutoff. Each trial fits all trainers
-again from their observed counts, simulates at their fitted burdens and
-calls Cornetto once at the observed rank, including any unmatched components.
+`mode="full"` holds the winning ordered panel fixed while evaluating each
+refit cutoff. Each evaluation uses all trainers' observed counts, simulates
+at their fitted burdens and calls Cornetto once at the observed rank,
+including any unmatched components.
 The trainer fit permits partial channel support. A later specimen refit
 checks coverage across its entire offered panel.
+
+For a fixed target and ordered panel, raising the cutoff preserves every
+accepted deletion and rejected addition. A rejected deletion can change
+when the cutoff exceeds its loss. An accepted addition can change when
+the cutoff reaches its gain. Libretto keeps the last fit for each target
+and repeats its search at or above the smallest of these boundaries.
+It reuses the fit below that boundary, including its warnings.
+
+Reuse is local to one search and one observed population. The first grid
+can reuse each profile's fit to the catalog. Its training panels can change,
+so each distinct matching panel gets fresh trainer fits. The second grid
+can reuse trainer fits on the winning ordered panel. No simulated cohort
+or discovery result is reused.
 
 An explicit `seed` overrides the recorded discovery seed, including when
 the override is zero. Profiles supplied alone default to seed 1. The two

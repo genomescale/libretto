@@ -162,8 +162,15 @@ def _uncertain(M, x, h, z):
     return False
 
 
+def _reconstruct(M, h):
+    z = M @ h
+    if not np.isfinite(z).all() or (z < 0).any():
+        raise ArithmeticError("invalid NNLS reconstruction")
+    return z
+
+
 def nnls(M, x, *, check_support=True, alternatives=None, target_mass=None):
-    """Return nonnegative coefficients for a nonnegative basis and target.
+    """Return checked coefficients and their reconstruction.
 
     The roundoff estimate only decides whether to refine. A confirmed
     positive coefficient of *any* magnitude remains positive. Supply target_mass
@@ -183,19 +190,19 @@ def nnls(M, x, *, check_support=True, alternatives=None, target_mass=None):
         raise ArithmeticError(f"NNLS failed: {exc}") from exc
     if h.shape != (M.shape[1],) or not np.isfinite(h).all() or (h < 0).any():
         raise ArithmeticError("invalid NNLS coefficients")
-    z = M @ h
-    if not np.isfinite(z).all() or (z < 0).any():
-        raise ArithmeticError("invalid NNLS reconstruction")
+    z = _reconstruct(M, h)
+    refine = False
     if target_mass is not None and len(h) > 1:
         # A coefficient error of order gamma * mass can cost half the
         # working precision in z[i] when z[i] < sqrt(gamma) * mass * M[i,j].
         # Nonnegativity rules this out if all coefficients exceed that scale.
         scale = sqrt(_roundoff(M)) * target_mass
         if h.min() < scale and np.any((x > 0) & (z < scale * M.max(axis=1))):
-            if np.any((h > 0) & (h < scale)):
-                return _refine(M, x, h, alternatives)
-            # Only inactive columns could matter. Check their optimality.
+            # A small positive coefficient needs a magnitude check. With
+            # only inactive columns in doubt, checking optimality suffices.
+            refine = np.any((h > 0) & (h < scale))
             check_support = True
-    if check_support and _uncertain(M, x, h, z):
+    if refine or (check_support and _uncertain(M, x, h, z)):
         h = _refine(M, x, h, alternatives)
-    return h
+        z = _reconstruct(M, h)
+    return h, z

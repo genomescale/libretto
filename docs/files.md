@@ -115,6 +115,11 @@ and in settings.
 
 ## Result directory and format 2
 
+The CLI checks that the output path is unused before loading inputs or
+running an analysis. An existing file, directory or dangling symlink
+occupies the path. The same rule applies to the panel command, which
+publishes a single JSON file.
+
 `save(result, path)` writes to a private temporary sibling directory and renames it
 after all files succeed. Use a new output name. A failed attempt cannot
 publish a partial result as complete. On POSIX the result directory keeps

@@ -162,10 +162,10 @@ class _Experiment:
             trial["warnings"].append(entry)
             self.warnings.append(entry)
 
-    def _evaluate(self, search, trial, matched, rng):
+    def _evaluate(self, search, trial, matched, rng, reuse):
         panel = matched.panel
         trained = _observed("fit", self.X, self.C, panel, trial["refit_cutoff"],
-                            self.connections, self.channel_system,
+                            self.connections, self.channel_system, reuse=reuse,
                             evidence_ids=dict(input=self.identity.counts, catalog=self.identity.catalog,
                                               producer=self.identity.producer))
         self._warnings(trial, search, trained.warnings)
@@ -207,6 +207,10 @@ class _Experiment:
         rng = np.random.Generator(np.random.PCG64(
             np.random.SeedSequence((self.seed, 1, 1 if first else 2))))
         seen = {}
+        # During matching the profiles use the same catalog at every cutoff,
+        # but the training panel can change. Only the second grid fits the
+        # trainers to a fixed panel. Each search gets a fresh set of fits.
+        reuse = {}
         trials, candidates = [], []
         for index, cutoff in enumerate(self.grid):
             trial = dict(index=index, matching_cutoff=cutoff if first else winning_match.cutoff,
@@ -216,7 +220,7 @@ class _Experiment:
                 if first:
                     matched = _observed("match", self.W, self.C, None, cutoff,
                                         self.connections, self.channel_system, cleanup=self.cleanup,
-                                        units="probabilities", evidence_ids=dict(
+                                        units="probabilities", reuse=reuse, evidence_ids=dict(
                                             input=self.identity.profiles, catalog=self.identity.catalog,
                                             producer=self.identity.producer))
                     self._warnings(trial, search, matched.warnings)
@@ -228,7 +232,7 @@ class _Experiment:
                 else:
                     matched = winning_match
                 trial["panel"] = matched.panel
-                candidates.append(self._evaluate(search, trial, matched, rng))
+                candidates.append(self._evaluate(search, trial, matched, rng, None if first else reuse))
             except ArithmeticError as exc:
                 error = type(exc) if isinstance(exc, UnavailableError) else ArithmeticError
                 raise error(f"{_context(search, trial)}: {exc}") from exc

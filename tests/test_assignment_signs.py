@@ -10,7 +10,9 @@ from libretto import numerics
 def test_near_parallel_profile_exact_zero(d):
     a = np.array([[.5, .5+d], [.5, .5-d]])
     x = np.ones(2)
-    np.testing.assert_array_equal(numerics.nnls(a, x), [2, 0])
+    h, z = numerics.nnls(a, x)
+    np.testing.assert_array_equal(h, [2, 0])
+    np.testing.assert_array_equal(z, x)
     np.testing.assert_array_equal(li.fit(x, a, cutoff=0).H[:, 0], [2, 0])
 
 
@@ -31,18 +33,20 @@ def test_excluded_variable_with_roundoff_sized_gradient_must_enter(monkeypatch):
     # Start with the optimum on column zero alone. The remaining gradient
     # is of order d², yet the unique full solution uses both columns equally.
     monkeypatch.setattr(numerics, "_project", lambda M, x: (np.array([2., 0.]), 0.))
-    np.testing.assert_array_equal(numerics.nnls(a, x), [1, 1])
+    h, z = numerics.nnls(a, x)
+    np.testing.assert_array_equal(h, [1, 1])
+    np.testing.assert_array_equal(z, x)
 
 
 def test_duplicate_profiles_report_alternative_support():
     a = np.array([[.25, .25], [.75, .75]])
     alternatives = []
-    h = numerics.nnls(a, a[:, 0], alternatives=alternatives)
+    h, z = numerics.nnls(a, a[:, 0], alternatives=alternatives)
     active = np.flatnonzero(h)
     assert active.size == 1
     assert alternatives == [(1 - active[0],)]
-    np.testing.assert_array_equal(a @ h, a[:, 0])
-    np.testing.assert_array_equal(numerics.nnls(a, a[:, 0]), h)
+    np.testing.assert_array_equal(z, a[:, 0])
+    np.testing.assert_array_equal(numerics.nnls(a, a[:, 0]), (h, z))
 
 
 def _connected(first, second):

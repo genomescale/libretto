@@ -217,14 +217,22 @@ def _read_history(d, parent=None):
     return Record(d, **children) if children else d
 
 
+def _check_destination(path: str | Path) -> Path:
+    """Require a new output name, including when a link has a missing target."""
+    path = Path(path)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return path
+    raise FileExistsError(f"output exists: {path}")
+
+
 def save(result: Record, path: str | Path) -> Path:
     """Publish one complete result in a new directory by a same-volume rename."""
     from ._bundle import payload, pack_evidence
     from .tables import summaries
 
-    path = Path(path)
-    if path.exists():
-        raise FileExistsError(f"output exists: {path}")
+    path = _check_destination(path)
     if (not isinstance(result, Record) or not isinstance(result.get("diagnostics"), Record)
             or result.diagnostics.get("completed") is not True
             or result.get("operation") != result.diagnostics.get("operation")):
