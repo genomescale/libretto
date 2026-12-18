@@ -24,6 +24,15 @@ authors of each paper contributed equally.
   Cornet in [Sonata](https://github.com/parklab/Sonata), and Hu Jin
   integrated Cornet into MuSiCal.
 
+## Method guides
+
+- [How Libretto works](how-libretto-works.md) follows two tumors from a
+  profile match to patient exposures and bootstrap intervals. Worked
+  examples show how to interpret zeros and calibrate the selection cutoffs.
+- [How MuSiCal and Libretto differ](libretto-method-comparison.md) compares
+  sparse fitting, matching, refitting and calibration. It distinguishes
+  differences in defaults from differences on identical inputs.
+
 ## What Libretto does
 
 Libretto matches learned mutational signatures to a reference catalog and
