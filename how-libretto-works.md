@@ -773,4 +773,4 @@ The [comparison with MuSiCal](libretto-method-comparison.md#observed-tumor-spect
 - Jin H, Geiger B, Glodzik D, Gulhan DC and Park PJ. [*Correlation-aware discovery of co-occurring mutational signatures in cancer*](https://doi.org/10.64898/2026.09.14.751548). *bioRxiv* preprint (2026).
 - Alexandrov LB and colleagues. [*The repertoire of mutational signatures in human cancer*](https://doi.org/10.1038/s41586-020-1943-3). *Nature* **578**, 94–101 (2020).
 
-See the [original methods and software credits](README.md#original-methods-and-software) for the respective contributions of the MuSiCal, Cornet and Sonata authors.
+See the [README](README.md#original-methods) for a note on equal contributions to the MuSiCal and Cornet papers.
