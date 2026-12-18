@@ -158,6 +158,8 @@ A converged NNLS solution gives the nonnegative coefficients $h_S$. These may be
 
 When rounding leaves a sign in doubt and the answer depends on it, check the disputed variables, for example by refining the fit on the candidate support and checking [optimality](#mathematical-checks) against the offered columns of that solve. A sign that remains numerically unresolved prevents a definitive decision based on it. Identify the affected target and operation. A trial scored only on the reconstructed spectrum needs a valid projection, without a separate proof of the support.
 
+**Refinement and termination.** Refinement must terminate with a nonnegative solution satisfying the optimality conditions on all columns of $C_S$ for that solve, or report failure. A restricted optimum can still admit improvement by a column fixed at zero. If refinement cycles without progress, recover with a different step or solution method, or report the [failed solve](#failure-semantics). Revisiting the same set of columns can be legitimate if the fit has progressed. Do not accept an unresolved iterate or introduce an exposure cutoff to break a cycle. These steps occur inside one projection. They do not change the trial subset $S$ in [Section 4](#4-bidirectional-selection). See the [required checks](#nnls-refinement-checks) and [optional boundary guidance](#feasible-steps-in-nnls-refinement).
+
 **Nonunique coefficients.** The projected spectrum is unique in exact arithmetic. Its decomposition can be nonunique. Use a deterministic choice for fixed basis order and numerical environment, preferably one with linearly independent positive columns when the support matters. Document the choice and identify known alternatives that change a reported decision. Two such independent sets can both be optimal. Where the choice differs, agreement of the projections alone cannot guarantee agreement of the search, panel, assignment frequency or calibration winner. No secondary optimization is required.
 
 ### Score the projected spectrum
@@ -874,6 +876,37 @@ These conditions apply **on the columns used for that solve**. A withheld signat
 
 For simple, well-conditioned examples with unique coefficients, a relative or absolute tolerance of $10^{-12}$ suffices for comparing nonzero coefficients and scores computed from the equations. Rounded tables support checks only to the displayed precision. Check the [support](#zero-and-positive-coefficients) separately. With nonunique solutions compare projections and optimality, then identify any different supports and their consequences. Tests at a cutoff use the actual computed score difference.
 
+### NNLS refinement checks
+
+**Required projection.** For this isolated projection, use all four profiles A, B, C and D in order as the columns of $M=C_S$. Fit the count vector $x$ before likelihood selection, cleanup or expansion.
+
+$$
+M=\frac{1}{256}
+\begin{pmatrix}
+22&21&26&13\\
+19&25&1&26\\
+16&10&29&3\\
+199&200&200&214
+\end{pmatrix},
+\qquad x=(21,26,12,197)^\top.
+$$
+
+The columns are linearly independent. The unique solution and the gradient of $\tfrac12\lVert Mh-x\rVert_2^2$ at that solution are
+
+$$
+h=\frac{(56626944,694803200,0,0)^\top}{2973923},
+\qquad
+M^\top(Mh-x)=\frac{(0,0,3541045,6012109)^\top}{95165536}.
+$$
+
+The solve must succeed with positive coefficients for A and B and exact zeros for C and D. Check the nonzero values and optimality to numerical accuracy. The fractions give reference values without requiring rational arithmetic.
+
+**Exercise refinement.** An ordinary solve can find the optimum immediately and bypass refinement. If refinement accepts an initial support, also start it from A alone at its single-column optimum $h=(5164928/20351,0,0,0)^\top$, with all four columns available. It must recover the same solution. This check requires no public option for specifying a starting point.
+
+For example, admitting the omitted column with the most negative gradient and dropping all nonpositive trial coefficients at once can cycle through the sets $A\to AD\to ABD\to B\to BC\to ABC\to A$, even in exact arithmetic. On the trial with A, B and D, both A and D have negative trial values. D reaches zero first. Keeping A and B and solving again gives the optimum. Other solution paths are valid.
+
+**Simultaneous boundary hits.** For implementations using [first-boundary steps](#feasible-steps-in-nnls-refinement), test the step from $h=(2,4,4,0)^\top$ toward $u=(-1,-2,-1,1)^\top$ separately. A and B reach zero together at $\alpha=2/3$. C would reach zero at $4/5$. The boundary vector is $(0,0,2/3,2/3)^\top$, so both C and D remain positive for the next solve.
+
 ### Additional conformance tests
 
 | Check | Expected property |
@@ -910,6 +943,19 @@ For simple, well-conditioned examples with unique coefficients, a relative or ab
 | Diagnostic replay | After interruption and retry, only completed results are accepted. Reload preserves typed axes, matrix identities, settings, decisions at thresholds, skipped trials, unavailable statistics and warnings. The [late empty panel](#an-empty-panel-late-in-the-search) still fails without automatic retry. |
 
 For an independent check on the generator, let $p=x/n$ for a count target. Across many draws the sample means and covariance should agree within Monte Carlo error with $np$ and $n(\mathrm{diag}(p)-pp^\top)$. A deterministic example tests replay. Agreement on one seed alone cannot establish the sampling law.
+
+### Feasible steps in NNLS refinement
+
+This guidance is optional. An active-set method can admit a column that improves the fit and solve unconstrained least squares on the enlarged set. Several coefficients of the trial solution $u$ can be negative. Each would reach zero at a potentially different point along the segment from the last feasible solution $h$ to $u$.
+
+One option when any $u_j<0$ is to take the largest feasible step along that segment,
+
+$$
+\alpha=\min_{j:\,u_j<0}\frac{h_j}{h_j-u_j},
+\qquad h_{\mathrm{next}}=h+\alpha(u-h).
+$$
+
+Use the same column order for both vectors, with zero for a newly admitted column in $h$. Set all coefficients reaching zero together at the first boundary to zero and solve again on the remaining columns. A later optimality check can readmit a column. A coefficient still positive at the boundary can remain in the fit even if its trial value was negative. A zero-length step calls for a change in the working set or another way to make progress. Other NNLS methods can satisfy the same [projection checks](#nnls-refinement-checks).
 
 ### Efficient implementations
 
