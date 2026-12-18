@@ -1,6 +1,6 @@
 # Fixed-cutoff signature analysis
 
-Libretto fits one spectrum per column. All four operations here work with
+Libretto fits one spectrum per column. All operations here work with
 Libretto alone. See [calibration](calibration.md) to estimate the two cutoffs
 from a cohort using Cornetto.
 
@@ -93,6 +93,15 @@ disagreement stops the analysis.
   union of the base and those components' direct matches. Only direct
   matches trigger partner expansion. The optional `connections` argument
   overrides the match setting.
+- `expand_panel(catalog, direct, base=(), connections=False)` accepts
+  explicit reference IDs, for example to add a specimen-specific candidate.
+  Supply the catalog as a `Matrix` or its ordered reference IDs. With IDs
+  alone, enabling connections declares that the catalog uses SBS96.
+  The returned tuple follows catalog order for the union, then appends
+  available partners of direct IDs in lexicographic order. A direct ID
+  already in the base still triggers expansion. For example,
+  `expand_panel(["SBS13", "SBS5", "SBS2"], ["SBS2"], base=["SBS5"], connections=True)`
+  returns `("SBS5", "SBS2", "SBS13")`.
 - `fit` and `refit` accept an ordered `panel` and default to the entire
   catalog. With connections on they restore available partners of selected
   signatures before the last solve. They warn once per partially offered

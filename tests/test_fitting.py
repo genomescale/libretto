@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from libretto import fitting, numerics
+from libretto import expand_panel, fitting, numerics
 from libretto.data import Matrix
 from libretto.fitting import (BootstrapError, NoPanelError, UnavailableError,
                               build_panel, fit, match, refit)
@@ -235,6 +235,37 @@ def test_direct_only_partners_and_base():
         build_panel(result, [3])
     with pytest.raises(ValueError):
         build_panel(result, base=["unknown"])
+
+
+def test_explicit_references_expand_only_direct_partners():
+    catalog = ("SBS17b", "SBS13", "SBS5", "SBS2", "SBS17a")
+    matrix = Matrix(np.eye(96, 5), cols=catalog, channel_system="SBS96")
+    for source in (catalog, matrix):
+        assert expand_panel(source, ["SBS2"], base=["SBS5"]) == ("SBS5", "SBS2")
+        assert expand_panel(source, ["SBS2"], base=["SBS17a", "SBS2"], connections=True) == (
+            "SBS2", "SBS17a", "SBS13")
+        assert expand_panel(source, ["SBS17a", "SBS2"], connections=True) == (
+            "SBS2", "SBS17a", "SBS13", "SBS17b")
+        assert expand_panel(source, [], base=["SBS2"], connections=True) == ("SBS2",)
+    assert expand_panel(["SBS2"], ["SBS2"], connections=True) == ("SBS2",)
+    assert expand_panel([1, "1"], ["1"], base=[1]) == (1, "1")
+
+
+def test_explicit_panel_validates_identifiers_and_channel_system():
+    with pytest.raises(NoPanelError):
+        expand_panel(["A"], [])
+    for catalog, direct, base in [
+        (["A", "A"], ["A"], []), ({"A"}, ["A"], []), (["A"], ["B"], []),
+        (["A"], ["A", "A"], []), (["A"], ["A"], ["B"]), (["A"], "A", []),
+    ]:
+        with pytest.raises(ValueError):
+            expand_panel(catalog, direct, base=base)
+    with pytest.raises(ValueError, match="SBS96"):
+        expand_panel(Matrix([[1]], cols=["SBS2"]), ["SBS2"], connections=True)
+    with pytest.raises(ValueError, match="named"):
+        expand_panel(Matrix(np.eye(96, 1), channel_system="SBS96"), [0], connections=True)
+    with pytest.raises(ValueError, match="boolean"):
+        expand_panel(["A"], ["A"], connections=1)
 
 
 def test_partial_group_warning_once_per_panel_and_weak_support():

@@ -102,9 +102,10 @@ def _ids(values, available, name, *, empty=False):
     result = labels(values, len(values), name)
     if not empty and not result:
         raise ValueError(f"empty {name}")
-    for key in result:
-        if key not in available:
-            raise ValueError(f"unknown {name} entry {key!r}")
+    if available is not None:
+        for key in result:
+            if key not in available:
+                raise ValueError(f"unknown {name} entry {key!r}")
     return result
 
 
@@ -121,6 +122,24 @@ def _panel(references, direct, base, connections):
     if not panel:
         raise NoPanelError("empty panel: no usable matches remain")
     return panel
+
+
+def expand_panel(catalog: Matrix | Sequence[str | int], direct: Sequence[str | int], *,
+                 base: Sequence[str | int] = (), connections: bool = False) -> tuple[str | int, ...]:
+    """Combine explicit reference IDs in catalog order and append partners of direct IDs.
+
+    Passing names alone with connections enabled declares the catalog to be SBS96.
+    A supplied Matrix lets Libretto verify its channel system and reference axis.
+    """
+    if isinstance(catalog, Matrix):
+        validate_channels(catalog, connections=connections)
+        references = catalog.cols
+    else:
+        _switch("connections", connections)
+        references = _ids(catalog, None, "catalog")
+    direct = _ids(direct, references, "direct", empty=True)
+    base = _ids(base, references, "base", empty=True)
+    return _panel(references, set(direct), base, connections)
 
 
 _FIT_FIELDS = ("operation cutoff connections channel_system channels targets references "
