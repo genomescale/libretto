@@ -33,13 +33,31 @@ def _solve(gram, rhs):
     return solution, previous
 
 
+def _first_boundary(support, previous, coeff):
+    """Advance a feasible fit toward a restricted least-squares solution.
+
+    If p is the previous fit and c the trial, the first zero on the
+    segment occurs at the smallest c[i]/p[i] among positive p[i]. The
+    boundary fit is proportional to c - min(c[i]/p[i]) * p. Only the
+    relative coordinates matter, so both vectors can use their integer
+    numerators. The new entering column starts at zero and must increase.
+    """
+    trial = dict(zip(support, coeff))
+    ratio = min(Fraction(trial[j], p) for j, p in previous.items())
+    boundary = {j: a * ratio.denominator - previous.get(j, 0) * ratio.numerator
+                for j, a in trial.items()}
+    if ratio > 0 or any(a < 0 for a in boundary.values()):
+        raise ArithmeticError("infeasible NNLS boundary step")
+    return {j: a for j, a in boundary.items() if a}
+
+
 def _refine(M, x, h, alternatives):
     """Resolve uncertain signs using the *supplied* binary64 values as rationals.
 
     Dyadic dot products use integers. Start with the solver's support and
     check complementary slackness on every excluded column, including zeros
-    which might instead be minute positive fits. A repeated support is a
-    numerical failure, never a reason to introduce a minimum exposure.
+    which might instead be minute positive fits. Each expansion must
+    decrease the objective before testing the next feasible optimum.
     """
     cols = {}
     products = {}
@@ -60,25 +78,37 @@ def _refine(M, x, h, alternatives):
         return products[key]
 
     seen = set()
+    previous = None
     support = tuple(np.flatnonzero(h).tolist())
-    while support not in seen:
-        seen.add(support)
+    while True:
         gram = [[dot(i, j) for j in support] for i in support]
         # Each integer column is multiplied by its own positive power of two.
         # This preserves feasibility and signs. Undo scaling only on output.
         coeff, den = _solve(gram, [dot(i, -1) for i in support])
         if coeff is None:
+            if previous is not None:
+                raise ArithmeticError("dependent NNLS entering column")
             support = support[:-1]
             continue
         if any(a <= 0 for a in coeff):
-            support = tuple(j for j, a in zip(support, coeff) if a > 0)
+            if previous is None:
+                # Trim the initial solver support until there is a feasible fit.
+                support = tuple(j for j, a in zip(support, coeff) if a > 0)
+            else:
+                # Dropping all nonpositive trial coefficients can cycle.
+                previous = _first_boundary(support, previous, coeff)
+                support = tuple(previous)
             continue
+        if support in seen:
+            raise ArithmeticError("unresolved NNLS support")
+        seen.add(support)
         gradient = {
             j: sum(a * dot(i, j) for i, a in zip(support, coeff)) - den*dot(j, -1)
             for j in range(M.shape[1]) if j not in support and dot(j, -1)
         }
         if gradient and min(gradient.values()) < 0:
             entering = min(gradient, key=lambda j: Fraction(gradient[j], vector(j)[1]))
+            previous = dict(zip(support, coeff))
             support = tuple(sorted((*support, entering)))
             continue
         result = np.zeros_like(h)
@@ -99,7 +129,6 @@ def _refine(M, x, h, alternatives):
                     kept = [i for i, a, b in zip(support, coeff, v) if a > step*b]
                     alternatives.append(tuple(sorted([*kept, j])))
         return result
-    raise ArithmeticError("unresolved NNLS support")
 
 
 def _roundoff(M):

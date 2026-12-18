@@ -6,6 +6,28 @@ import libretto as li
 from libretto import numerics
 
 
+def test_refinement_moves_to_first_boundary_when_multiple_coefficients_go_negative():
+    # Dropping all nonpositive trial coefficients cycles through supports
+    # (0,), (0,3), (0,1,3), (1,), (1,2), (0,1,2), (0,).
+    columns = np.array([[22, 21, 26, 13], [19, 25, 1, 26],
+                        [16, 10, 29, 3], [199, 200, 200, 214]])
+    target = np.array([21, 26, 12, 197])
+    h = numerics._refine(columns / 256, target, np.array([1., 0., 0., 0.]), [])
+    # Check the independent two-column solution and its exact KKT conditions.
+    numerator, denominator = np.array([56626944, 694803200, 0, 0]), 2973923
+    gradient = columns.T @ (columns @ numerator - 256 * denominator * target)
+    np.testing.assert_array_equal(gradient[:2], [0, 0])
+    assert (gradient[2:] > 0).all()
+    np.testing.assert_array_equal(h, numerator / denominator)
+
+
+def test_refinement_drops_tied_boundary_hits_only():
+    previous = {0: 2, 1: 4, 2: 4}
+    boundary = numerics._first_boundary((0, 1, 2, 3), previous, [-1, -2, -1, 1])
+    assert set(boundary) == {2, 3}
+    assert boundary[2] == boundary[3] > 0
+
+
 @pytest.mark.parametrize("d", [2**-15, 2**-29, 2**-40])
 def test_near_parallel_profile_exact_zero(d):
     a = np.array([[.5, .5+d], [.5, .5-d]])
