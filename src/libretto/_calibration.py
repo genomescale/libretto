@@ -10,8 +10,9 @@ from numbers import Real
 
 import numpy as np
 
+from intermezzo.data import Record, labels, validate_seed
+
 from . import fitting
-from .data import Record, labels, validate_seed
 
 
 _SIGNIFICANCE = 0.05

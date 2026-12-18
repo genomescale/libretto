@@ -4,12 +4,13 @@ from math import fsum, isclose
 
 import numpy as np
 
+from intermezzo.data import Record, validate_seed
+from intermezzo.storage import check_array
+
 from ._calibration import (_CALIBRATION_FIELDS, _validate_calibration,
                            _validate_calibration_summary, _validate_cohort)
-from .data import Record, validate_seed
 from .fitting import (_FIT_FIELDS, _MATCH_FIELDS, _ranks, _validate_fits,
                       _validate_match, _validate_match_summary)
-from .storage import _check_array
 
 
 def pack_evidence(d):
@@ -35,7 +36,7 @@ def pack_evidence(d):
 def _array(name, a, shape, dtype=np.float64, *, signed=False, probability=False, bounds=False):
     """Check a field in bounded blocks, including large retained assignments."""
     try:
-        _check_array(a, shape, dtype)
+        check_array(a, shape, dtype)
     except ValueError as exc:
         raise ValueError(f"{name}: {exc}") from exc
     parts = (a[0], a[1]) if bounds else (a,)

@@ -1,32 +1,17 @@
-"""Exact input totals, reusable provenance and early output checks."""
-import numpy as np
+"""Public package metadata and early output checks."""
 import pytest
 
+import intermezzo
 import libretto as li
-from libretto import cli, data
+from libretto import cli
 
 
-def test_burdens_preserve_integer_and_fractional_boundaries():
-    exact = li.Matrix([[2**52, 3], [2**52, 5]])
-    values = data.burdens(exact, integer=True)
-    assert values == (2**53, 8) and all(isinstance(n, int) for n in values)
-    large = li.Matrix([[2**53], [1]])
-    assert data.burdens(large, integer=True) == (2**53 + 1,)
-    with pytest.raises(ValueError, match="unsupported trial count"):
-        data.burdens(li.Matrix([[2**62], [2**62]]), integer=True)
-    fractional = li.Matrix([[.5], [2.**-55], [2.**-55], [2.**-55]])
-    assert data.burdens(fractional) == (np.nextafter(.5, 1.),)
-    with pytest.raises(ValueError, match="non-integer"):
-        data.burdens(fractional, integer=True)
-
-
-def test_library_versions_are_reused_but_mappings_are_private(monkeypatch):
-    original = li.provenance()
-    original["libraries"]["numpy"] = "changed"
-    monkeypatch.setattr(data, "version", lambda name: pytest.fail(f"repeated lookup for {name}"))
+def test_standalone_provenance():
     current = li.provenance()
-    assert current["libraries"]["numpy"] == np.__version__
-    assert set(current["libraries"]) == {"numpy", "scipy"}
+    assert current["package"] == "libretto"
+    assert current["version"] == li.__version__
+    assert current["libraries"]["intermezzo"] == intermezzo.__version__
+    assert set(current["libraries"]) == {"intermezzo", "numpy", "scipy"}
 
 
 @pytest.mark.parametrize("kind", ["file", "directory", "dangling link"])

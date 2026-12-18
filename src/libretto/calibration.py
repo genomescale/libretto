@@ -13,7 +13,9 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.stats import mannwhitneyu
 
-from .data import Matrix, Record, burdens, fingerprint, matrix, provenance, validate_seed
+from intermezzo.data import Matrix, Record, burdens, fingerprint, matrix, validate_seed
+
+from . import provenance
 from .fitting import UnavailableError, _observed, _validate_match_summary, profiles, validate_channels
 from ._calibration import (_SIGNIFICANCE, _fixed_settings, _grid, _paired_panels, _reference,
                            _validate_calibration_summary, _winner_index)
@@ -32,6 +34,8 @@ def _cornetto():
         import cornetto
     except ImportError as exc:
         raise ImportError("calibration requires Cornetto with fixed-rank discovery") from exc
+    if getattr(cornetto, "Matrix", None) is not Matrix or getattr(cornetto, "Record", None) is not Record:
+        raise ImportError("calibration requires a Cornetto build that uses Intermezzo's Matrix and Record")
     for name in ("discover", "defaults", "verify", "verify_cohort", "validate_settings",
                  "assignment", "provenance"):
         if not callable(getattr(cornetto, name, None)):
@@ -289,7 +293,7 @@ def _prepare(co, observation, source, C, grid, seed, workers, cleanup, connectio
     """Finish preflight for each pass before starting any search."""
     if isinstance(workers, bool) or not isinstance(workers, Integral) or workers < 1:
         raise ValueError("workers must be a positive integer")
-    X, W, C = matrix(observation.X), matrix(observation.W), matrix(C)
+    X, W, C = observation.X, observation.W, matrix(C)
     totals = burdens(X, integer=True)
     for specimen, total in zip(X.cols, totals):
         if not total or int(float(total)) != total:

@@ -228,9 +228,11 @@ retains its warning index and statistical weight.
 
 ## Conformance checks
 
-Run `python -m pytest -q` in an environment containing
-the installed package and pytest. The [tests](../tests/test_fitting.py) use
-synthetic examples and the mathematical conditions from the specification.
+Run `python -m pytest -q` from the Libretto checkout for the
+[fitting tests](../tests/test_fitting.py) and `python -m pytest -q ../intermezzo/tests`
+for the shared [projection tests](https://github.com/genomescale/intermezzo/blob/main/tests/test_numerics.py).
+The tests use synthetic examples and the mathematical conditions from the
+specification.
 
 | Sections | Checks |
 | --- | --- |

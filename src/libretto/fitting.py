@@ -11,8 +11,10 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .data import Matrix, Record, burdens as totals, fingerprint, labels, matrix, provenance, validate_seed
-from .numerics import SOLVER, nnls
+from intermezzo.data import Matrix, Record, burdens as totals, fingerprint, labels, matrix, validate_seed
+from intermezzo.numerics import SOLVER, nnls
+
+from . import provenance
 
 _GROUPS = (("SBS2", "SBS13"), ("SBS17a", "SBS17b"),
            ("SBS10a", "SBS10b", "SBS10c", "SBS10d", "SBS28"))

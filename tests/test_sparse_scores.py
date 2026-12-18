@@ -6,7 +6,8 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 import libretto as li
-from libretto import fitting, numerics
+from intermezzo import numerics
+from libretto import fitting
 
 
 def score(x, z):

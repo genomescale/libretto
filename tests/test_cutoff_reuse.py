@@ -5,8 +5,8 @@ from collections import Counter
 import numpy as np
 import pytest
 
+from intermezzo.storage import encode
 from libretto import calibration, fitting
-from libretto.storage import _encode
 
 
 def test_reuse_at_deletion_and_reentry_boundaries():
@@ -27,7 +27,7 @@ def test_reuse_at_deletion_and_reentry_boundaries():
     ]:
         result = fitting._observed("fit", x, C, None, cutoff, False, None, reuse=reuse)
         assert result.selected == (selected,)
-        assert _encode(result) == _encode(fitting.fit(x, C, cutoff=cutoff))
+        assert encode(result) == encode(fitting.fit(x, C, cutoff=cutoff))
 
 
 def test_calibration_reuses_searches_and_replays_every_simulation(monkeypatch):
@@ -69,6 +69,6 @@ def test_calibration_reuses_searches_and_replays_every_simulation(monkeypatch):
     assert result.matching.trials[0].panel != result.matching.trials[-1].panel
     assert result.matching.trials[1].warnings[0].cause.kind == "nonunique"
     assert len(replay) == len(grid) + 2 and replay == draws
-    assert _encode(result) == _encode(baseline)
+    assert encode(result) == encode(baseline)
     assert searches_used["match"] < all_searches["match"]
     assert searches_used["fit"] < all_searches["fit"]

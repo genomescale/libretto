@@ -1,5 +1,11 @@
 # Matrices, settings and saved analyses
 
+Cornetto and Libretto share `Matrix`, `Record`, `read_matrix` and `fingerprint`
+through [Intermezzo](https://github.com/genomescale/intermezzo). You can pass
+a matrix directly between the two packages. Each package defines its own
+result layout and records the Intermezzo version in
+`provenance()["libraries"]["intermezzo"]`.
+
 ## Labeled TSV
 
 Use UTF-8 with one header row and one leading label column. The top-left

@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+import intermezzo
 import libretto as li
 
 co = pytest.importorskip("cornetto")
@@ -11,6 +12,27 @@ C = np.eye(2)
 ROOT = 2**63 + 1
 KEEP = (0, 2, 3)
 OPTIONS = dict(grid=[.001], cleanup=False)
+
+
+def test_shared_inputs_and_separate_fit_bundles(tmp_path):
+    assert co.Matrix is li.Matrix is intermezzo.Matrix
+    assert co.Record is li.Record is intermezzo.Record
+    x = co.Matrix(X, cols=("a", "b", "c", "d"))
+    catalog = co.Matrix(C, cols=("left", "right"))
+    assert li.expand_panel(catalog, ["right"]) == ("right",)
+    for owner, other, result in [(li, co, li.fit(x, catalog)),
+                                 (co, li, co.fit(x, rank=1, seed=1, max_iter=2))]:
+        producer = result.diagnostics.producer
+        assert producer.package == owner.__name__
+        assert producer.libraries.intermezzo == intermezzo.__version__
+        path = owner.save(result, tmp_path / owner.__name__)
+        with pytest.raises(ValueError, match="unsupported"):
+            other.load(path)
+        with pytest.raises(ValueError, match="unsupported"):
+            other.load_diagnostics(path / "diagnostics.json")
+        with pytest.raises(ValueError, match=other.__name__):
+            other.save(result, tmp_path / "wrong")
+        assert not (tmp_path / "wrong").exists()
 
 
 def controlled(n):
@@ -309,7 +331,7 @@ def test_calibration_uses_one_observed_warning_and_provenance(monkeypatch):
 
 def test_two_pass_cli_and_independent_diagnostics(tmp_path):
     from libretto.cli import main
-    from libretto.storage import write_table
+    from intermezzo.storage import write_table
 
     source = co.save(experiment(), tmp_path / "observed")
     for name, values in (("counts", X), ("catalog", C)):

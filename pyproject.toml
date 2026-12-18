@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Mutational signature matching, refitting and calibration"
 requires-python = ">=3.11"
 readme = "README.md"
-dependencies = ["numpy>=1.26", "scipy>=1.13"]
+dependencies = ["intermezzo>=0.1,<0.2", "numpy>=1.26", "scipy>=1.13"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

@@ -6,9 +6,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from intermezzo.storage import check_destination, read_json, write_json
+
 from . import (build_panel, calibrate, calibrate_cohort, fingerprint, fit,
                load, match, read_matrix, refit, save)
-from .storage import _check_destination, _dump, read_json
 
 
 def parser():
@@ -125,7 +126,7 @@ def main(argv=None):
     args = vars(root.parse_args(argv))
     command, out = args.pop("command"), args.pop("out")
     try:
-        destination = _check_destination(out)
+        destination = check_destination(out)
         if command == "panel":
             saved = load(args.pop("match"))
             for key in ("components", "base"):
@@ -135,7 +136,7 @@ def main(argv=None):
             destination.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
                 staged = Path(scratch) / "panel.json"
-                _dump(staged, panel)
+                write_json(staged, panel)
                 try:
                     # Publish only a closed file and never replace a competing path.
                     os.link(staged, destination)

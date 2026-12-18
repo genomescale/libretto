@@ -7,11 +7,11 @@ and allocator behavior.
 
 ## Current implementation
 
-Each [NNLS solve](../src/libretto/numerics.py) returns both coefficients
-and checked fitted intensities. Scoring uses these intensities and their
-total. Refinement recomputes the intensities. Libretto caches the NumPy
-and SciPy versions per process and returns a fresh metadata mapping for
-each analysis. Nonnegative integral counts use a vectorized reduction
+Each [Intermezzo NNLS solve](https://github.com/genomescale/intermezzo/blob/main/src/intermezzo/numerics.py#L282-L311)
+returns both coefficients and checked fitted intensities. Scoring uses these
+intensities and their total. Refinement recomputes the intensities.
+Intermezzo caches library versions per process and returns a fresh metadata
+mapping for each analysis. Nonnegative integral counts use a vectorized reduction
 when the largest entry times the channel count is at most 2⁵³. Other
 integer totals use exact integer addition and fractional totals use
 `math.fsum`.

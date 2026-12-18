@@ -44,12 +44,16 @@ Libretto's algorithms and numerical conventions.
 
 ## Standalone analysis
 
-Install in an activated Python environment. Python 3.12 is the tested
-interpreter. Fitting, matching, panel construction and refitting work without
-Cornetto.
+Check out [Intermezzo](https://github.com/genomescale/intermezzo) alongside
+Libretto as `../intermezzo`. It provides the matrix and record types, file
+handling and nonnegative least squares solver. Fitting, matching, panel
+construction and refitting work without Cornetto.
+
+Run these commands from the Libretto checkout in an activated Python
+environment. Python 3.12 is the tested interpreter.
 
 ```sh
-python -m pip install -e '.[test]'
+python -m pip install -e ../intermezzo -e '.[test]'
 libretto match --profiles examples/profiles.tsv --catalog examples/catalog.tsv \
     --no-cleanup --out matches
 libretto refit --counts examples/counts.tsv --catalog examples/catalog.tsv \
@@ -79,12 +83,13 @@ and calibration costs.
 
 ## Run both packages
 
-For integration with a sibling Cornetto checkout, install both local projects.
-Run from this directory. These settings use a short fixed-rank fit and a
-singleton calibration grid to demonstrate the handoff.
+For calibration, check out Cornetto as `../cornetto` alongside Intermezzo.
+Both applications must use Intermezzo's `Matrix` and `Record` types.
+Run from the Libretto directory. These settings use a short fixed-rank fit
+and a singleton calibration grid to demonstrate the handoff.
 
 ```sh
-python -m pip install -e ../cornetto -e '.[test,calibration]'
+python -m pip install -e ../intermezzo -e ../cornetto -e '.[test,calibration]'
 cornetto cohort --counts examples/counts.tsv --settings ../cornetto/examples/short.json \
     --seed 17 --workers 2 --out discovery
 libretto calibrate-cohort --counts examples/counts.tsv --catalog examples/catalog.tsv \
@@ -150,8 +155,9 @@ random streams, search history and interpretation.
 
 ## Verification
 
-Run `python -m pytest -q` with both packages installed for the full suite.
-Without Cornetto, the discovery-dependent tests are skipped.
+Run `python -m pytest -q` with Cornetto installed for the full Libretto suite.
+Without Cornetto, the discovery-dependent tests are skipped. Run
+`python -m pytest -q ../intermezzo/tests` to check the shared library.
 
 | Specification | Checks |
 | --- | --- |

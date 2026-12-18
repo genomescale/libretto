@@ -7,9 +7,7 @@ import numpy as np
 import pytest
 
 import libretto.calibration as cal
-from libretto import match, NoPanelError
-from libretto.data import Matrix, Record
-from libretto.storage import load, load_diagnostics, save
+from libretto import Matrix, NoPanelError, Record, load, load_diagnostics, match, save
 
 
 @pytest.fixture
@@ -37,6 +35,12 @@ def test_optional_dependency(monkeypatch):
     with pytest.raises(ImportError, match="fixed-rank"):
         cal.calibrate([[1]], [[1]], W=[[1]], cleanup=False)
     assert match([[1]], [[1]], cleanup=False).panel == (0,)
+
+
+def test_calibration_requires_shared_matrix_type(monkeypatch, co):
+    monkeypatch.setattr(co, "Matrix", object)
+    with pytest.raises(ImportError, match="Intermezzo"):
+        cal.calibrate([[1]], [[1]], W=[[1]], cleanup=False)
 
 
 @pytest.mark.parametrize("grid", [

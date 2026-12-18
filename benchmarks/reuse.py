@@ -14,7 +14,8 @@ from unittest.mock import patch
 import numpy as np
 
 import libretto as li
-from libretto import calibration, fitting, numerics
+from intermezzo import numerics
+from libretto import calibration, fitting
 from benchmark import spectra
 
 
@@ -102,6 +103,7 @@ def profile(run, enabled, calibrating):
     with ExitStack() as stack:
         for module, names in ((calibration, ("_observed", "_simulate", "fingerprint", "provenance")),
                               (fitting, ("_target", "fingerprint", "provenance")),
+                              # Count refinements across both fitting and rediscovery.
                               (numerics, ("_refine",))):
             for name in names:
                 stack.enter_context(instrument(module, name))

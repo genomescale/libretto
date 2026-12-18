@@ -133,7 +133,7 @@ def test_reuse_exact_ordered_basis(monkeypatch):
 @pytest.mark.parametrize("enabled", ["cleanup", "connections"])
 def test_partly_recognized_axis(tmp_path, enabled, capsys):
     from libretto.cli import main
-    from libretto.storage import write_table
+    from intermezzo.storage import write_table
 
     keys = [a + "[" + b + ">" + c + "]" + d
             for a in "ACGT" for b in "CT" for c in "ACGT" if b != c for d in "ACGT"]

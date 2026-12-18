@@ -160,7 +160,7 @@ A very small coefficient can make a visible difference when it provides the only
 
 ### Five mutations decide the fit
 
-Consider a [test case with a known solution](tests/test_sparse_scores.py#L24-L62). Label the columns A, B and C.
+Consider a [test case with a known solution](tests/test_sparse_scores.py). Label the columns A, B and C.
 
 $$
 x=\begin{pmatrix}47278\\78808\\5\end{pmatrix},\qquad
@@ -193,10 +193,10 @@ $$
 
 Both packages ordinarily use SciPy NNLS. Libretto uses a direct dot-product ratio for a single column. It applies two further checks where the result can affect a decision.
 
-- **Signs.** For example, a small positive gradient at a zero coefficient can conceal a negative gradient once rounding is taken into account. The [support check](src/libretto/numerics.py#L109-L162) considers residuals, uncertainty in the dot products and conditioning of the active columns. A well-separated solution can pass using ordinary floating-point arithmetic.
-- **Magnitude.** In a [scored projection](src/libretto/numerics.py#L172-L208), write $a=t\sqrt{16\,\epsilon_{\rm mach}\max(\operatorname{shape}(M))}$. If a coefficient is below $a$ and some occupied row has $z_f<a\max_j M_{fj}$, the implementation checks for a small positive coefficient to refine. With only zero coefficients in doubt it checks the signs. This scale controls when to investigate, never the minimum reported exposure.
+- **Signs.** For example, a small positive gradient at a zero coefficient can conceal a negative gradient once rounding is taken into account. Intermezzo's [support check](https://github.com/genomescale/intermezzo/blob/main/src/intermezzo/numerics.py#L219-L272) considers residuals, uncertainty in the dot products and conditioning of the active columns. A well-separated solution can pass using ordinary floating-point arithmetic.
+- **Magnitude.** In a [scored projection](https://github.com/genomescale/intermezzo/blob/main/src/intermezzo/numerics.py#L282-L311), write $a=t\sqrt{16\,\epsilon_{\rm mach}\max(\operatorname{shape}(M))}$. If a coefficient is below $a$ and some occupied row has $z_f<a\max_j M_{fj}$, the implementation checks for a small positive coefficient to refine. With only zero coefficients in doubt it checks the signs. This scale controls when to investigate, never the minimum reported exposure.
 
-When needed, [refinement](src/libretto/numerics.py#L36-L103) represents the supplied binary64 numbers as rationals, solves the equations on the active columns and checks excluded columns, changing the active set if necessary. The result returns to binary64 for scoring. This protects specific discrete decisions. It cannot recover precision lost in the original data or remove uncertainty in the biological interpretation.
+When needed, [refinement](https://github.com/genomescale/intermezzo/blob/main/src/intermezzo/numerics.py#L36-L131) represents the supplied binary64 numbers as rationals, solves the equations on the active columns and checks excluded columns, changing the active set if necessary. The result returns to binary64 for scoring. This protects specific discrete decisions. It cannot recover precision lost in the original data or remove uncertainty in the biological interpretation.
 
 Even an exact solve need not identify a unique mixture. Suppose $A=(1,0)$, $B=(0,1)$ and $D=(A+B)/2$. A learned profile equal to D has exact representations using either D alone or equal parts A and B. For a tumor with counts $(9,1)$ these two panels can give $(5,5)$ and $(9,1)$ respectively. [Libretto records some alternative supports](docs/fitting.md#numerical-decisions-and-evidence) when it finds them. Absence of a warning does not establish uniqueness.
 
@@ -274,7 +274,7 @@ $$
 \frac{y}{512}>\frac18-d.
 $$
 
-In the [100-draw example](tests/test_assignment_signs.py#L68-L86) at seed 1, 43 draws have $y>64$ and five have $y=64$. Moving from $d=0$ to $d=2^{-41}$ changes the frequency from 43% to 48% with exactly the same counts. At the tie the new exposure fraction is only about $6\times10^{-13}$. Strict positivity is a reproducible definition. It need not imply an appreciable biological contribution. Report the exposure magnitudes alongside their frequencies.
+In the [100-draw example](tests/test_assignment_signs.py) at seed 1, 43 draws have $y>64$ and five have $y=64$. Moving from $d=0$ to $d=2^{-41}$ changes the frequency from 43% to 48% with exactly the same counts. At the tie the new exposure fraction is only about $6\times10^{-13}$. Strict positivity is a reproducible definition. It need not imply an appreciable biological contribution. Report the exposure magnitudes alongside their frequencies.
 
 ## How many discoveries does calibration need?
 

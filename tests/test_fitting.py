@@ -4,11 +4,11 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from libretto import expand_panel, fitting, numerics
-from libretto.data import Matrix
+from intermezzo import numerics
+from intermezzo.data import Matrix
+from libretto import expand_panel, fitting
 from libretto.fitting import (BootstrapError, NoPanelError, UnavailableError,
                               build_panel, fit, match, refit)
-from libretto.numerics import nnls
 
 
 def padded(x):
@@ -19,7 +19,7 @@ def padded(x):
 def test_reentry_and_scale():
     C = np.array([[3, 1, 1], [7, 5, 6], [2, 6, 5]]) / 12
     x = np.array([21, 7, 14])
-    h, z = nnls(C, x)
+    h, z = numerics.nnls(C, x)
     assert_allclose(h, [15, 15, 0], atol=1e-12)
     assert_array_equal(z, C @ h)
     basic = fit(x, C, cutoff=0.005)
@@ -279,20 +279,11 @@ def test_partial_group_warning_once_per_panel_and_weak_support():
     assert weak.reconstruction[1, 0] == weak.H[0, 0]*1e-18
 
 
-def test_nonunique_support_and_kkt():
+def test_nonunique_support():
     C = np.array([[1, 0, .5], [0, 1, .5]])
     result = match(C[:, 2], C, cleanup=False)
     assert result.panel == (0, 1)
     assert result.warnings[0].solutions[0].alternatives == ((2,),)
-    rng = np.random.default_rng(1)
-    for size in (1, 4, 7, 15):
-        M = rng.random((12, size))
-        x = rng.random(12)
-        h, z = nnls(M, x)
-        assert_array_equal(z, M @ h)
-        g = M.T @ (z - x)
-        assert (h >= 0).all() and (g >= -1e-12).all()
-        assert_allclose(h * g, 0, atol=1e-12)
 
 
 @pytest.mark.parametrize("d,positive,frequency", [(0, False, .43), (2**-41, True, .48)])

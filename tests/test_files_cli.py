@@ -86,7 +86,7 @@ def test_exclusive_panel_publication(tmp_path, monkeypatch, capsys):
         Path(path).write_text("[")
         raise OSError("interrupted")
     with monkeypatch.context() as ctx:
-        ctx.setattr(cli, "_dump", broken)
+        ctx.setattr(cli, "write_json", broken)
         with pytest.raises(SystemExit):
             main(args)
     assert not out.exists()
