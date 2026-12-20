@@ -8,13 +8,15 @@ After installing Libretto and its test dependencies in the active environment, r
 
 See the [support checks](support.md) and [discovery profiling](performance.md).
 The [historical storage
-measurements](storage-measurements.md) cover the earlier format 2 bundles.
+measurements](storage-measurements.md) cover an earlier implementation.
 The [decision regressions](../tests/test_boundaries.py) cover fractional
 trial counts and masked draws. The [verification suite](../tests/test_verification.py)
 checks pass selection, screening, population identity and conflicting evidence.
 
-Verification compares a reported reconstruction error to `math.fsum` of
-the nonnegative specimen errors. The compiled loop can sum in a different
+When the specimen errors are available, verification compares their
+`math.fsum` to the reported reconstruction error. This includes every
+rank consensus, isolated fits and the winners saved with `detail=True`.
+Compact replicate records keep only totals. The compiled loop can sum in a different
 order. For n specimens the consistency check allows relative error up to
 `n * math.ulp(1.0)` and no absolute slack. Filtering still uses the recorded
 total. No screening or selection threshold gains this allowance.
@@ -57,6 +59,25 @@ Before interpreting a study at similar scales, compare rare-channel
 frequencies across channel orders and seeds with the binomial prediction.
 Check the impact on bootstrap positivity, consensus profiles and matched panels.
 
+## Sparse KL and cosine similarity
+
+The [KL tests](../tests/test_kl.py) include a three-reference problem
+whose optimum follows from the penalty alone. Two disjoint references
+give an exact fit for a total cost of 0.02. The only feasible singleton
+costs more. This example checks that pruning preserves the best support
+independently of the solver's own optimality gap.
+
+In an occupied channel with an extremely small positive reference
+probability, the solver multiplies every reference probability in that
+channel by the same power of two. This adds a constant to every feasible
+log score. Subtracting that constant in log space recovers the original
+KL even if the mixture probability would round to zero. Missing support
+remains an error. A single feasible reference has weight one.
+
+Reconstruction measures cosine similarity after dividing both spectra
+by the observed burden. This avoids overflow or underflow when squaring
+counts. A specimen with zero burden has no defined similarity.
+
 ## Reference checks
 
 | Specification | Check | Tests |
@@ -65,7 +86,7 @@ Check the impact on bootstrap positivity, consensus profiles and matched panels.
 | §2 | Random starts draw independent Dirichlet profiles. Random and supplied profiles undergo the same normalization and flooring. | `test_seeded_profile_and_embedding_draws`, `test_supplied_profiles_are_normalized_and_floored` |
 | §§3–4, §8 | The allocation conserves totals in both directions. The moving-embedding sweep accepts 5, 4, 3 and 3 updates, ending at objective −20.579130232958 with the last row unconverged. | `test_allocation_identities_and_profile_recovery`, `test_moving_embeddings_one_sweep`, `test_direction_damping_fallback_and_tiny_proposal`, `test_convergence_boundary` |
 | §5, §9, §10 | NNLS distinguishes zero from the positive contribution at a perturbation of 2⁻⁴¹. The cancellation example retains its positive error near 1.68 × 10⁻²⁹. | `test_exact_zero_and_tiny_nnls_support`, `test_kl_cancellation_and_zeros` |
-| §§5–7 | The one-sided MAD cutoff includes equality. Ties in assignment use the earliest optimal columns. The minimum channel loss wins even for an unstable rank. | [Selection tests](../tests/test_selection.py) |
+| §§5–7 | The one-sided MAD cutoff includes equality. Ties in assignment use the earliest optimal columns. The minimum channel loss wins regardless of the silhouettes. | [Selection tests](../tests/test_selection.py) |
 | §§5–6 | Hungarian distances compare whole fits. Ward skips tiny branches during restart selection. Final alignment uses the new overall medoid and preserves first-replicate order. | [Medoid tests](../tests/test_medoid.py) |
 | §7 | Channel losses agree with direct paired prediction, and rank ties retain the lower rank. | [Prediction tests](../tests/test_prediction.py) |
 | §§7–8 | Sparse KL search, cleanup, panel restrictions and saved catalog tables. | [KL tests](../tests/test_kl.py) and [CLI tests](../tests/test_catalog_cli.py) |

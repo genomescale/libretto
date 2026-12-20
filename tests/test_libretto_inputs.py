@@ -24,6 +24,41 @@ def test_matrix_and_record_ownership():
     np.testing.assert_array_equal(result.nested.array, np.eye(2))
 
 
+@pytest.mark.parametrize("index", [("a", "b"), ("b", "a"), ("a", "a")])
+def test_labelled_tables_require_explicit_axes(index):
+    # A table implementing NumPy coercion, without a dataframe dependency.
+    class Table:
+        columns = ("S1", "S2")
+
+        def __array__(self, dtype=None, copy=None):
+            return np.array([[int(k == "a"), int(k == "b")] for k in self.index], dtype=dtype)
+
+    table = Table()
+    table.index = index
+    x = [[80], [20]]
+    with pytest.raises(ValueError, match="Matrix"):
+        Matrix(table)
+    with pytest.raises(ValueError, match="Matrix"):
+        libretto.refit(x, table)
+    with pytest.raises(ValueError, match="Matrix"):
+        libretto.discover(x, catalog=table, max_rank=1, replicates=1, seed=42)
+
+    counts = Matrix(x, rows=("a", "b"))
+    if index == counts.rows:
+        c = Matrix(np.asarray(table), rows=table.index, cols=table.columns)
+        np.testing.assert_allclose(libretto.refit(counts, c).E, x)
+    else:
+        with pytest.raises(ValueError, match="unique|channel identities"):
+            libretto.refit(counts, Matrix(np.asarray(table), rows=table.index, cols=table.columns))
+
+
+@pytest.mark.parametrize("attrs", [{"columns": ["sample"]}, {"dims": ("a", "b"), "coords": {}}])
+def test_axis_labels_are_detected_before_array_coercion(attrs):
+    table = type("Table", (), attrs)()
+    with pytest.raises(ValueError, match="Matrix"):
+        Matrix(table)
+
+
 def test_library_versions_are_reused_but_mappings_are_private(monkeypatch):
     first = libretto.provenance()
     assert first["package"] == "libretto"

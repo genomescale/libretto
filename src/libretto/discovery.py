@@ -12,7 +12,6 @@ from numpy.typing import ArrayLike
 from threadpoolctl import threadpool_limits
 
 from .data import Matrix, Record, burdens, fingerprint, matrix, validate_seed
-from .numerics import SOLVER
 from . import provenance
 from .catalog import match, refit, validate_catalog
 from ._prediction import scorer
@@ -20,12 +19,12 @@ from .optimizer import EPS, errors, prepare, project, run_fit, sampling_columns
 from .screening import _removals, _screen, survivor_offsets
 from .selection import restart_medoids, retain, select_rank, summarize_rank
 from .settings import (CONVENTIONS, FIT_DEFAULTS, bootstrap_trials, defaults, draw_declarations,
-                       positive_int, rank_grid, validate_fit_settings, validate_settings)
+                       methods, positive_int, rank_grid, validate_fit_settings, validate_settings)
 
 _NO_DRAWS = Record()
-_REPLICATE_FIELDS = ("replicate", "internal_error", "total_error", "sample_errors",
-                     "iterations", "converged", "warnings", "screen_error", "start_objectives",
-                     "restart_objectives", "restart_from")
+REPLICATE_FIELDS = ("replicate", "internal_error", "total_error",
+                    "iterations", "converged", "warnings", "screen_error", "start_objectives",
+                    "restart_objectives", "restart_from")
 
 
 def _stream(seed, *key):
@@ -39,7 +38,7 @@ def _controls(seed, workers, detail):
     origin = "generated" if seed is None else "explicit"
     seed = secrets.randbits(64) if seed is None else validate_seed(seed)
     return Record(CONVENTIONS, seed=seed, seed_origin=origin, workers=workers,
-                  producer=provenance(), solver=SOLVER)
+                  producer=provenance())
 
 
 def _align_prepared(y, x):
@@ -84,7 +83,8 @@ def fit(Y: Matrix | ArrayLike, rank: int, *, X: Matrix | ArrayLike | None = None
     if not result["converged"]:
         warnings.append("isolated fit reached the iteration cap without convergence")
     y_id = fingerprint(y)
-    diagnostics = Record(controls, operation="fit", completed=True, rank=rank, channels=x.rows,
+    diagnostics = Record(controls, operation="fit", methods=methods("fit"), completed=True,
+                         rank=rank, channels=x.rows,
                          row_named=x.row_named, col_named=x.col_named, positions=x.positions,
                          channel_system=x.channel_system,
                          specimens=x.cols, components=range_tuple(rank),
@@ -185,7 +185,7 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
             if detail:
                 return fit
             keep = ("W", "U", "V") if k > 1 and s.max_medoids else ("W",)
-            return {key: fit[key] for key in (*keep, *_REPLICATE_FIELDS)}
+            return {key: fit[key] for key in (*keep, *REPLICATE_FIELDS)}
         except (ValueError, ArithmeticError, RuntimeError) as e:
             raise type(e)(f"{pass_name} rank {k} replicate {r}: {e}") from e
 
@@ -208,7 +208,7 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
                           restart_objectives=tuple(scores), restart_from=source)
             if detail:
                 return winner
-            return {key: winner[key] for key in ("W", *_REPLICATE_FIELDS)}
+            return {key: winner[key] for key in ("W", *REPLICATE_FIELDS)}
         except (ValueError, ArithmeticError, RuntimeError) as e:
             raise type(e)(f"{pass_name} rank {k} replicate {r} restart: {e}") from e
 
@@ -263,7 +263,7 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
 
 def _rank(x, k, fits, s, pass_name, search, detail, screened):
     try:
-        result = summarize_rank(x.values, k, fits, s, screened)
+        result = summarize_rank(x.values, k, fits, screened)
     except (ValueError, ArithmeticError, RuntimeError) as e:
         raise type(e)(f"{pass_name} rank {k}: {e}") from e
     retained = result["retained"]
@@ -276,7 +276,7 @@ def _rank(x, k, fits, s, pass_name, search, detail, screened):
                         "and cannot demonstrate agreement across fits")
     if detail:
         fits = tuple(map(Record, fits))
-    evidence = [{key: fit[key] for key in _REPLICATE_FIELDS} for fit in fits]
+    evidence = [{key: fit[key] for key in REPLICATE_FIELDS} for fit in fits]
     result.update(components=range_tuple(k), embedding_dimension=s.embedding_dimension or k,
                   converged=sum(bool(f["converged"]) for f in fits), retained_converged=count,
                   replicates=evidence, warnings=[f"{pass_name} rank {k}: {w}" for w in warnings])
@@ -334,6 +334,7 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, scre
     evidence = [{key: val for key, val in rank.items() if key not in ("W", "H", "fits")}
                 for rank in rank_records]
     diagnostics = Record(controls, operation="discover", completed=True, pass_name=pass_name,
+                         methods=methods("discover", grid),
                          rank=k, channels=x.rows, specimens=x.cols, components=range_tuple(k),
                          row_named=x.row_named, col_named=x.col_named, positions=positions,
                          channel_system=x.channel_system, burdens=observed_burdens, history=history,
@@ -417,6 +418,7 @@ def discover_cohort(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike,
         raise ValueError("cleaned draws supplied but no cleaned discovery was scheduled")
     warnings = initial.warnings + (cleaned.warnings if cleaned else ())
     diagnostics = Record(controls, operation="cohort", completed=True, history=history,
+                         methods=methods("cohort", initial.selection.tested_ranks),
                          settings=initial.settings, initial=initial.diagnostics,
                          screen=Record(screening, outcome=outcome, removed=removed),
                          cleaned=cleaned.diagnostics if cleaned else None, warnings=warnings)

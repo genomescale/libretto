@@ -109,15 +109,22 @@ def retain(fits, settings):
 
 def distances(population):
     """Pairwise cosine dissimilarities between profile columns."""
+    population = np.asarray(population, dtype=np.float64)
     gram = population.T @ population
-    norms = np.diag(gram)
+    norms = np.diag(gram).copy()
     if np.any(norms <= 0):
         raise ArithmeticError("zero-length profile")
-    dist = np.maximum(1.0 - gram / np.sqrt(np.outer(norms, norms)), 0.0)
-    np.fill_diagonal(dist, 0.0)
-    if not np.isfinite(dist).all() or not np.array_equal(dist, dist.T):
+    # Reuse the Gram matrix. Only the denominator needs a temporary block.
+    for start in range(0, len(norms), 128):
+        rows = slice(start, start + 128)
+        scale = np.outer(norms[rows], norms)
+        gram[rows] /= np.sqrt(scale, out=scale)
+    np.subtract(1., gram, out=gram)
+    np.maximum(gram, 0., out=gram)
+    np.fill_diagonal(gram, 0.)
+    if not np.isfinite(gram).all() or not np.array_equal(gram, gram.T):
         raise ArithmeticError("invalid cosine dissimilarities")
-    return dist
+    return gram
 
 
 def _fit_distances(distance, k):
@@ -228,17 +235,13 @@ def _silhouettes(D, groups):
     return scores
 
 
-def stability(scores, supports, fraction, settings):
-    mean, weakest = float(scores.mean()), float(scores.min())
-    stable = (mean >= settings["mean_threshold"]
-              and weakest >= settings["min_threshold"]
-              and fraction >= settings["retention_threshold"])
+def stability(scores, supports, fraction):
     return dict(pooled_silhouette=float(np.average(scores, weights=supports)),
-                mean_silhouette=mean, min_silhouette=weakest,
-                retained_fraction=fraction, stable=bool(stable))
+                mean_silhouette=float(scores.mean()), min_silhouette=float(scores.min()),
+                retained_fraction=fraction)
 
 
-def summarize_rank(X, rank, fits, settings, screened):
+def summarize_rank(X, rank, fits, screened):
     retained, filter_evidence = screened
     pooled = np.concatenate([fits[i]["W"] for i in retained], axis=1)
     groups, scores = group_profiles(pooled, rank)
@@ -259,7 +262,7 @@ def summarize_rank(X, rank, fits, settings, screened):
     result = project(X, W)
     result.update(
         rank=rank, retained=retained, groups=groups, supports=supports, silhouettes=scores,
-        **stability(scores, supports, len(retained) / len(fits), settings),
+        **stability(scores, supports, len(retained) / len(fits)),
         filter_evidence=filter_evidence,
     )
     return result
@@ -275,8 +278,7 @@ def select_rank(ranks, n_samples):
     if not np.isfinite(totals).all():
         raise ValueError("invalid held-out channel losses")
     selected = grid[int(totals.argmin())]
-    decision = dict(tested_ranks=grid, stable_ranks=[r["rank"] for r in ranks if r["stable"]],
-                    rule="channel_minimum", channel_partitions=CHANNEL_PARTITIONS,
+    decision = dict(tested_ranks=grid, rule="channel_minimum", channel_partitions=CHANNEL_PARTITIONS,
                     channel_deviance=tuple(totals / n_samples), selected_rank=selected,
                     boundary=None, specimen_limit=None, warnings=[])
     lower, upper = grid[0], grid[-1]

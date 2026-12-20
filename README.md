@@ -137,7 +137,9 @@ and at least two channels.
 Conventional count and catalog tables work directly. Use tab- or
 comma-separated text, optionally gzip-compressed. The first column holds
 channel labels. The remaining headers identify **specimens** in counts
-and **signatures** in the catalog. No pipeline workspace, metadata file
+and **signatures** in the catalog. Each count column contains one specimen's
+observations. Put interval bounds in the reconstruction table. A suffix such
+as `_CI_Low` is part of a specimen name. No pipeline workspace, metadata file
 or bundled catalog is required. See the [matrix examples](docs/files.md#labeled-tables).
 
 Use `--sample-id` to select one column, or supply a GRITIC mutation table
@@ -159,8 +161,10 @@ SBS96 catalog. For a whole cohort, omit `--sample-id` and use the
 signature-by-specimen matrices. Supply `--cohort-id` on discovery to
 prefix its tables.
 
-Progress and warnings go to stderr. Add `--details` for per-rank summaries
-or `--debug` for tracebacks. On success an analysis prints one completion
+Progress and warnings go to stderr. Use `--details` for per-rank progress,
+`--retain-fits` to store each winning bootstrap fit and its per-specimen
+errors, or `--no-diagnostics` to omit the CLI run report while retaining the
+native decision evidence. Use `--debug` for tracebacks. On success an analysis prints one completion
 line to stdout. `defaults` prints JSON. The [output guide](docs/files.md#result-tables)
 describes rank selection, assignment probabilities and reconstruction files.
 
@@ -221,7 +225,6 @@ including those excluded by the filter.
 | `embedding_dimension` | The [dimension of the signature and specimen vectors](how-libretto-works.md#what-the-vectors-let-the-model-learn) follows the candidate rank by default (`None`). Set a positive integer such as `embedding_dimension=2` or `--embedding-dimension 2` to fix it across ranks. |
 | `filter_multiplier` | Nonnegative multiplier for the unscaled MAD, default 5. Keep a replicate when its initial winner's error minus the median is at most this multiple of the MAD. |
 | `replicates`, `starts`, `max_medoids` | Positive replicate and start counts. Zero disables medoid restarts, one uses just the overall medoid, larger caps allow multiple groups. |
-| `mean_threshold`, `min_threshold`, `retention_threshold` | [Stability diagnostics](how-libretto-works.md#can-an-exact-reconstruction-be-unstable) for mean silhouette, weakest silhouette and fraction retained, respectively. These thresholds do not affect rank selection. |
 | `channel_seed` | Unsigned 64-bit seed for 100 bidirectional channel partitions, default 0, independent of the discovery seed. |
 | `match_penalty`, `refit_penalty` | Positive penalties per active reference, defaults 0.01 and 0.001. Each standalone command uses `--penalty`. |
 | `match_cleanup` | Automatic for 96 channels unless another channel system is declared. Use `--no-match-cleanup` to disable, or `--no-cleanup` with `match`. |
@@ -272,12 +275,20 @@ evidence. `selection` explains the decision. Cohorts expose `initial`,
 `cleaned` (possibly `None`), `final`, `proposed` and `removed`. Flags always
 identify components from the initial pass.
 
+The [stability diagnostics](how-libretto-works.md#can-an-exact-reconstruction-be-unstable)
+report group silhouettes and the retained fraction. Only held-out channel
+loss chooses K. The Ward rules for choosing restart medoids are separate.
+
 Each entry in `ranks` records the matched panel and its per-specimen
 `channel_loss`. Each pass has `match.raw_B` and `match.B` before
 and after cleanup, plus `refit.E` and `refit.fractions` in full catalog
 order. For a standalone refit, `li.reconstruct(counts, catalog, refitted)`
 returns fitted channel counts, conditional signature probabilities and
 cosine similarity with specimens on the first axis.
+Use `H` for de novo components and `refit.E` for named signature counts.
+`Assigned` means a positive exposure. A study can apply a separate threshold
+such as a 1% fraction to score presence F₁. Pipeline bootstrap intervals
+condition on the selected panel and penalty.
 Read the [table guide](docs/files.md#result-tables) for filenames
 and units. For every rank, inspect `restart_medoids` and each replicate's
 `screen_error`, `start_objectives`, `restart_objectives` and `restart_from`
@@ -300,6 +311,9 @@ An explicitly identified survivor subset can verify that population alone.
 For a complete cohort, `verify_cohort(X, discovery=run)` checks both passes
 once and returns verified `initial` and optional `cleaned` observations.
 Verification reconciles retention, selection and screening evidence.
+Checking X, W and H alone cannot verify named exposures without the catalog.
+See [saved analyses](docs/files.md#result-directory) for methods, producer
+version and file integrity checks.
 A run's `experiment_id` binds the passes and survives reload.
 Independent executions receive different identifiers even with identical
 scientific inputs and seeds.

@@ -42,16 +42,15 @@ def test_unequal_gini_at_rounded_gate():
     assert tuple(r.position for r in screen.proposed) == (4,)
 
 
-def test_inclusive_stability_and_small_total_warning(tmp_path):
+def test_silhouettes_and_small_total_warning(tmp_path):
     for value, warning in ((.5, True), (np.nextafter(.5, 1), False)):
         x = np.full((2, 2), value)
         result = li.discover(x, catalog=CATALOG, seed=0, max_rank=2, replicates=1, max_iter=1,
-                             bootstrap=False, normalize=False, burden_multiplier=None,
-                             mean_threshold=1, min_threshold=1, retention_threshold=1)
+                             bootstrap=False, normalize=False, burden_multiplier=None)
         if value == .5:
             result = li.load(li.save(result, tmp_path / "equal"))
             assert li.verify(x, discovery=result).scope == "full"
-        assert result.rank == 1 and result.selection.stable_ranks == (1, 2)
+        assert result.rank == 1 and "stable_ranks" not in result.selection
         for row in result.ranks:
             assert row.mean_silhouette == row.min_silhouette == row.retained_fraction == 1
         assert any("small totals" in w for w in result.warnings) is warning

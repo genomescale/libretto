@@ -40,7 +40,7 @@ def test_fixed_rank_experiment():
     np.testing.assert_allclose(result.W[:, 0], np.array([9, 7])/16, atol=1e-12)
     np.testing.assert_allclose(result.H[0], np.array([544, 480])/65, atol=1e-12)
     assert result.total_error == pytest.approx(2.252203763794, abs=1e-10)
-    assert result.stable and result.supports[0] == 2 and result.mean_silhouette == 1
+    assert "stable" not in result and result.supports[0] == 2 and result.mean_silhouette == 1
     np.testing.assert_allclose(result.match.B[:, 0], np.array([29, 19])/48, atol=1e-10)
     np.testing.assert_allclose(result.refit.E, np.array([[22, 2], [2, 22]])/3, atol=1e-10)
     assert result.selection.channel_deviance[0] == pytest.approx(8.7888983093)
@@ -66,7 +66,7 @@ def test_bad_seeds(bad):
 @pytest.mark.parametrize("kwargs", [
     dict(max_rank=True), dict(min_rank=5), dict(bootstrap=1), dict(embedding_dimension=0),
     dict(min_iter=-1), dict(tolerance=False), dict(workers=0), dict(burden_multiplier=0),
-    dict(filter_multiplier=-1), dict(mean_threshold=-1.1)])
+    dict(filter_multiplier=-1)])
 def test_preflight(kwargs):
     with pytest.raises(ValueError):
         li.discover(X, catalog=CATALOG, **kwargs)
@@ -74,6 +74,7 @@ def test_preflight(kwargs):
 
 @pytest.mark.parametrize("key,value", [
     ("initialization", "random"),
+    ("mean_threshold", .7), ("min_threshold", .2), ("retention_threshold", .2),
     ("selection", "channel_minimum"), ("selection_alpha", .05), ("gap_distance", "cosine"),
     ("consensus", "medoid"), ("filter", "mad"), ("filter_alpha", .05), ("tail_percentile", 90.),
 ])
@@ -179,7 +180,8 @@ def test_worker_replay_and_diagnostics(seed, tmp_path):
         assert a.groups == b.groups and a.warnings == b.warnings
         assert "fits" not in a and len(b.fits) == FAST["replicates"]
         assert b.sample_errors is diag.sample_errors and not b.sample_errors.flags.writeable
-        assert b.fits[0].sample_errors is b.replicates[0].sample_errors
+        assert "sample_errors" not in a.replicates[0] and "sample_errors" not in b.replicates[0]
+        assert not b.fits[0].sample_errors.flags.writeable
     path = li.save(first, tmp_path / "saved")
     d = li.load_diagnostics(path / "diagnostics.json")
     assert li.verify(X, diagnostics=d, W=first.W).seed == first.seed

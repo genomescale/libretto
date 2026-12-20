@@ -8,7 +8,8 @@ from .data import Record, has_mask, labels
 from .settings import FIT_DEFAULTS, validate_fit_settings
 from .storage import check_array
 from .verification import (_at, _check_catalog, _check_components, _check_controls, _check_errors,
-                           _check_fit_errors, _check_screen, _check_weights, _complete, _passes, _require)
+                           _check_fit_errors, _check_screen, _check_screen_trace, _check_weights,
+                           _complete, _passes, _require)
 
 _FIT_FIELDS = ("operation", "rank", "channels", "specimens", "components", "seed", "warnings",
                "iterations", "converged", "internal_error", "total_error", "sample_errors",
@@ -16,8 +17,8 @@ _FIT_FIELDS = ("operation", "rank", "channels", "specimens", "components", "seed
 _NUMERICAL = ("W", "H", "P", "A", "U", "V", "a", "b", "tau", "row_steps", "row_converged",
               "initial_objective", "last_checked_objective", "internal_sample_errors")
 _ISOLATED = (*_NUMERICAL, "replicate")
-_DETAILED = (*_NUMERICAL, "rank", "embedding_dimension")
-_POOLED = ("W", "H", "P", "A", "rank", "internal_sample_errors")
+_DETAILED = (*_NUMERICAL, "rank", "embedding_dimension", "sample_errors")
+_POOLED = ("W", "H", "P", "A", "rank", "internal_sample_errors", "sample_errors")
 
 
 def _catalog_payload(r):
@@ -60,8 +61,17 @@ def _evidence(d):
         _require(type(d.embedding_dimension) is int
                  and d.embedding_dimension == (d.settings.embedding_dimension or d.rank),
                  "fit embedding dimension")
-        _check_fit_errors(d, d.settings, len(d.specimens))
-    elif d.operation != "screen":
+        _check_fit_errors(d, d.settings)
+        _check_errors(d.sample_errors, d.total_error, len(d.specimens))
+    elif d.operation == "screen":
+        n = len(d.specimens)
+        _require(n and d.evidence and d.removed == (), "standalone screen inputs or removals")
+        labels(d.specimens, n, "screen specimen")
+        labels(d.positions, n, "screen position")
+        _require(all(type(i) is int and i >= 0 for i in d.positions), "screen positions")
+        labels(tuple(item.component for item in d.evidence), len(d.evidence), "screen component")
+        _check_screen_trace(d)
+    else:
         raise ValueError("unsupported Libretto operation")
 
 
@@ -135,6 +145,8 @@ def _rank(row, evidence, d, detail):
     for fit, recorded in zip(row.fits, evidence.replicates, strict=True):
         with _at(f"replicate {recorded.replicate}"):
             _require(type(fit.rank) is int and fit.rank == rank, "detailed fit rank")
+            _array(fit, "sample_errors", (n,))
+            _check_errors(fit.sample_errors, recorded.total_error, n)
             if recorded.iterations:
                 _require(type(fit.embedding_dimension) is int
                          and fit.embedding_dimension == evidence.embedding_dimension,
@@ -227,7 +239,8 @@ def payload(r):
         _fit(r, d, len(d.channels), d.rank, len(d.specimens), d.embedding_dimension)
         return {k: r[k] for k in _ISOLATED}
     _same(r, d, ("specimens", "proposed", "removed"))
-    return dict(components=r.components, warnings=r.warnings)
+    _require(r.components == tuple(item.component for item in d.evidence), "screen components")
+    return dict(warnings=r.warnings)
 
 
 def _restore_pass(state, d, detail):
@@ -285,9 +298,10 @@ def restore(state, d):
         with _at(f"{d.pass_name} pass"):
             return _restore_pass(state, d, "fits" in state.ranks[0])
     if d.operation == "screen":
-        _fields(state, {"components", "warnings"})
+        _fields(state, {"warnings"})
         return Record(operation="screen", proposed=d.proposed, removed=d.removed, diagnostics=d,
-                      specimens=d.specimens, components=state.components, warnings=state.warnings)
+                      specimens=d.specimens, components=tuple(item.component for item in d.evidence),
+                      warnings=state.warnings)
     _require(type(state.replicate) is int and state.replicate == 0, "isolated replicate index")
     _fields(state, _ISOLATED)
     _fit(state, d, len(d.channels), d.rank, len(d.specimens), d.embedding_dimension)

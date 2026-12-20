@@ -5,7 +5,7 @@ from itertools import permutations
 import numpy as np
 import pytest
 
-from libretto.selection import assignment, group_profiles, retain, select_rank, summarize_rank
+from libretto.selection import assignment, distances, group_profiles, retain, select_rank, summarize_rank
 from libretto.settings import defaults
 
 
@@ -80,24 +80,37 @@ def test_consensus_preserves_singletons_and_identical_columns_only():
     average = (a + b) / 2
     for columns, expected in [([a], a), ([a]*3, a), ([a, b], average / average.sum())]:
         fits = [dict(W=v[:, None], total_error=0.) for v in columns]
-        result = summarize_rank(a[:, None], 1, fits, defaults(), retain(fits, defaults()))
+        result = summarize_rank(a[:, None], 1, fits, retain(fits, defaults()))
         np.testing.assert_array_equal(result["W"][:, 0], expected)
 
 
-def test_channel_minimum_uses_loss_even_for_an_unstable_rank_and_prefers_lower_ties():
-    ranks = [dict(rank=k, stable=k == 2, channel_loss=np.array(loss))
+def test_channel_minimum_uses_loss_and_prefers_lower_ties():
+    ranks = [dict(rank=k, channel_loss=np.array(loss))
              for k, loss in [(2, [1., 2., 3., 2.]), (3, [1., 1., 1., 1.]), (4, [0., 0., 3., 1.])]]
     decision = select_rank(ranks, 4)
     assert decision["rule"] == "channel_minimum"
     assert decision["selected_rank"] == 3
-    assert tuple(decision["stable_ranks"]) == (2,)
+    assert "stable_ranks" not in decision
     assert decision["channel_deviance"] == (2., 1., 1.)
     assert decision["boundary"] is None
 
 
 def test_channel_minimum_upper_boundary_reports_specimen_limit():
-    ranks = [dict(rank=k, stable=True, channel_loss=np.array(loss))
+    ranks = [dict(rank=k, channel_loss=np.array(loss))
              for k, loss in [(1, [1., 1.]), (2, [0., 1.])]]
     decision = select_rank(ranks, 2)
     assert decision["selected_rank"] == 2
     assert decision["boundary"] == "upper" and decision["specimen_limit"]
+
+
+@pytest.mark.parametrize("n", [127, 128, 129, 321])
+def test_profile_distances_across_block_boundaries(n):
+    profiles = np.random.default_rng(123).dirichlet(np.ones(16), size=n).T
+    gram = profiles.T @ profiles
+    norms = np.diag(gram)
+    expected = np.maximum(1. - gram / np.sqrt(np.outer(norms, norms)), 0.)
+    np.fill_diagonal(expected, 0.)
+    np.testing.assert_array_equal(distances(profiles), expected)
+    profiles[:, -1] = 0.
+    with pytest.raises(ArithmeticError, match="zero-length"):
+        distances(profiles)

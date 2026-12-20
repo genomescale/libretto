@@ -4,7 +4,6 @@ from importlib.metadata import version
 import platform
 
 from .data import Matrix, Record, fingerprint
-from .numerics import SOLVER
 from .storage import load, load_diagnostics, read_matrix, save
 
 __version__ = version(__name__)
@@ -20,7 +19,7 @@ def provenance() -> dict:
     """Describe Libretto and its numerical dependencies in a fresh mapping."""
     return dict(package=__name__, version=__version__, python=platform.python_version(),
                 build=platform.platform(), libraries=dict(_library_versions()),
-                solver=SOLVER, arithmetic="binary64")
+                arithmetic="binary64")
 
 
 from .settings import defaults, validate_settings

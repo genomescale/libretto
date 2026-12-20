@@ -180,6 +180,9 @@ def _project(profiles, p, allowed, start, threshold, tolerance):
         score = 0.
         for i in range(len(p)):
             score += p[i] * math.log(q[i])
+        # The only feasible weights on a singleton are already optimal.
+        if len(ids) == 1:
+            return w, score, score + _GUARD
         if score > best:
             best = score
             solution[:] = w
@@ -224,7 +227,8 @@ def _search(basis, p, penalty):
         return w, bound - best, 1
 
     # Tighten the relaxation twice using its own latest predicted spectrum.
-    # The discount only affects pruning efficiency, not the objective.
+    # Each optional column can lose at most one penalty in log score.
+    # A larger discount could prune an optimal multi-column support.
     discount = .975 * penalty
     first = _clip(basis, p, w @ basis, discount)
     w, _, _ = _project(first, p, all_ids, w, -math.inf, 1e-6)
@@ -232,7 +236,10 @@ def _search(basis, p, penalty):
     relaxed = clipped.copy()
     best = bound = -math.inf
     winner = None
-    visited = set()
+    # Branches include or exclude one free index and are disjoint. Count
+    # the root once. Only exclusion changes the allowed set. The candidate
+    # equals that set precisely when just one index remains free.
+    visits = 1
     zero = np.zeros(m)
     stack = [(all_ids, np.zeros(m, dtype=bool), w)]
     while stack:
@@ -242,7 +249,6 @@ def _search(basis, p, penalty):
         # puts zero weight on some required references.
         charge = penalty * (required.sum() + 1)
         cost = charge - discount
-        visited.add(allowed.tobytes())
         relaxed[required] = basis[required]
         w, _, upper = _project(relaxed, p, allowed, warm, best + cost, 1e-6)
         relaxed[required] = clipped[required]
@@ -252,7 +258,7 @@ def _search(basis, p, penalty):
         split = open_ids[w[open_ids].argmax()]
         plus = required.copy()
         plus[split] = True
-        visited.add(plus.tobytes())
+        visits += len(open_ids) > 1
         candidate, score, upper_exact = _project(basis, p, plus, zero, best + charge, 3e-11)
         bound = max(bound, upper_exact - charge)
         value = score - charge
@@ -260,13 +266,14 @@ def _search(basis, p, penalty):
             if value > best + _GUARD or _prefer(candidate, winner):
                 best, winner = value, candidate
         if len(open_ids) > 1 and upper - cost >= best:
+            visits += 1
             less = allowed.copy()
             less[split] = False
             stack.append((less, required, w))
             stack.append((allowed, plus, w))
     if winner is None:
         raise ArithmeticError("no feasible sparse KL solution")
-    return winner, bound - best, len(visited)
+    return winner, bound - best, visits
 
 
 def _prefer(a, b):
@@ -289,10 +296,25 @@ def solve(C, p, penalty):
     p = np.ascontiguousarray(p[use], dtype=np.float64)
     if not p.size or not basis.any(axis=0).all():
         raise ValueError("infeasible KL fit: positive mass required on every occupied channel")
+    # Give a very small channel headroom for the divisions by q in EM,
+    # gradient and Newton updates. Multiplying every reference in that
+    # channel by the same power of two preserves zeros and adds a constant
+    # to all log scores. Even a unit entry remains safely representable.
+    scale = 2.**512
+    small = ((basis > 0.) & (basis < 1. / scale)).any(axis=0)
+    if small.any():
+        basis[:, small] *= scale
     w, gap, visits = _search(basis, p, penalty)
     if not (0. <= gap <= _GAP and np.all(w >= 0.) and abs(w.sum() - 1.) < 1e-12):
         raise ArithmeticError(f"could not certify sparse KL fit, gap {gap}")
-    kl = p @ (np.log(p) - np.log(w @ basis))
+    # Undo the scale in log space so a subnormal mixture need not round to zero.
+    q = w @ basis
+    if q.min() <= 0.:
+        raise ArithmeticError("underflow in fitted KL probabilities")
+    log_q = np.log(q)
+    if small.any():
+        log_q[small] -= math.log(scale)
+    kl = p @ (np.log(p) - log_q)
     if not math.isfinite(kl):
         raise ArithmeticError("nonfinite KL loss")
     return w, max(0., float(kl)), float(gap), visits

@@ -8,7 +8,8 @@ from .storage import encode, write_json, write_table
 
 def _tsv(path, header, rows):
     with path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
+        # CRLF ensures bare carriage returns in names are quoted as well.
+        writer = csv.writer(f, delimiter="\t")
         writer.writerow(header)
         writer.writerows(rows)
 
@@ -64,6 +65,16 @@ def summaries(result, path, prefix):
 def specimen_tables(path, counts, catalog, result, catalog_name, catalog_path, catalog_digest, notices):
     """Publish a single refit's point estimates in the suite's specimen layout."""
     sid, = counts.cols
+    # These plain tables have no typed sidecar. References also serve as headers.
+    count_header = ["Mutation_Type", sid]
+    probability_header = ["Mutation_Type", *result.references]
+    for axis, labels in (("channel", counts.rows), ("count header", count_header),
+                         ("probability header", probability_header)):
+        seen = set()
+        for name in map(str, labels):
+            if name in seen:
+                raise ValueError(f"duplicate {axis} label {name!r} in plain specimen tables")
+            seen.add(name)
     prediction = reconstruct(counts, catalog, result)
     observed, fitted = counts.values[:, 0], prediction.fitted[0]
     exposures = result.E[:, 0]
@@ -78,8 +89,8 @@ def specimen_tables(path, counts, catalog, result, catalog_name, catalog_path, c
     table("signature_exposures", ["Signature", "Assigned_Mutations", "Fraction", "Assigned"],
           zip(result.references, exposures, result.fractions[:, 0], exposures > 0, strict=True))
     values = [int(v) if v.is_integer() else v for v in observed]
-    table(f"{system}_counts", ["Mutation_Type", sid], zip(counts.rows, values, strict=True))
-    table(f"{system}_assignment_probabilities", ["Mutation_Type", *result.references],
+    table(f"{system}_counts", count_header, zip(counts.rows, values, strict=True))
+    table(f"{system}_assignment_probabilities", probability_header,
           ([channel, *row] for channel, row in zip(counts.rows, prediction.probabilities[0], strict=True)))
     table(f"{system}_reconstruction", ["Mutation_Type", "Observed", "Fitted", "Residual"],
           zip(counts.rows, values, fitted, observed - fitted, strict=True))
@@ -89,11 +100,12 @@ def specimen_tables(path, counts, catalog, result, catalog_name, catalog_path, c
     write_json(path / f"{sid}_signature_assignment.json", {
         "sample_id": sid, "input_mutations": result.totals[0], "catalog": catalog_name,
         "catalog_path": str(catalog_path), "catalog_sha256": catalog_digest,
-        "catalog_signature_count": len(result.references), "method": "sparse_kl", "penalty": result.penalty,
+        "catalog_signature_count": len(result.references), "method": result.methods.refit, "penalty": result.penalty,
         "assigned_signature_count": len(active), "assigned_signatures": [result.references[j] for j in active],
         "signature_assignments": [dict(signature=result.references[j], assigned_mutations=float(exposures[j]),
                                        fraction=float(result.fractions[j, 0])) for j in active],
         "cosine_similarity": cosine if isfinite(cosine) else None, "total_fitted_mutations": fsum(exposures),
-        "libretto": dict(encode(result.producer), input=result.target_id, catalog=result.catalog_id),
+        "libretto": dict(encode(result.producer), methods=encode(result.methods),
+                         input=result.target_id, catalog=result.catalog_id),
         "warnings": [*notices, *result.warnings], "bootstraps": 0, "outputs": outputs,
     })

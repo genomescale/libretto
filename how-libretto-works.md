@@ -439,7 +439,7 @@ A **silhouette** compares a profile's mean distance to the other members of its 
 | Group silhouettes | 1 and −0.533 |
 | Mean across profiles or groups | 0.233 |
 
-For the [profile stability diagnostic](src/libretto/selection.py), the default thresholds are a mean silhouette of at least 0.7, a weakest group of at least 0.2 and a retained fraction of at least 0.2. The example fails both silhouette criteria. Both means agree because each group has the same support. The MAD filter guarantees at least half the replicates survive, so the default fraction threshold always passes.
+The [profile diagnostics](src/libretto/selection.py) show that the first group is well separated while the second group’s members are, on average, closer to another group. The pooled and unweighted means agree because every group receives one profile from each retained replicate. Inspect the weakest silhouette alongside the fraction retained. Neither changes the channel prediction score.
 
 At rank one, or with only one retained fit, Libretto assigns silhouettes of one by convention. A single fit cannot establish repeatability. Libretto warns when any candidate in a multi-rank search has only one retained fit.
 
@@ -532,9 +532,9 @@ These costs refer to different levels of the calculation. Increasing $K$ also in
 
 At rank 20, retaining all 160 default replicates gives 3,200 profiles and 5,118,400 unordered profile pairs. Medoid selection compares 12,720 pairs of whole fits. Libretto performs this calculation on the initial winners for restarts and again on the final winners for alignment.
 
-**Stored results also matter.** Suppose a pass tests $L$ ranks whose sum is $S$, with $R_0$ replicates per rank. The consensus profiles and exposures alone occupy $8(F+N)S$ bytes in binary64. The per-tumor errors cost another $8(R_0+1)LN$ bytes, counting both the replicates and the consensus. At 96 channels, 10,000 tumors, ranks 1–20 and 40 replicates per rank, these arrays occupy about 79 MiB. Diagnostic records share the read-only evidence arrays.
+**Stored results also matter.** Suppose a pass tests $L$ ranks whose sum is $S$, with $R_0$ replicates per rank. The consensus profiles and exposures occupy $8(F+N)S$ bytes in binary64. Per-tumor consensus errors and channel losses add $16LN$ bytes. At 96 channels, 10,000 tumors, ranks 1–20 and 40 replicates per rank, those arrays occupy about 19 MiB. Ordinary replicate diagnostics store scalar errors. Detailed fits also keep both error vectors, adding $16R_0LN$ bytes (about 122 MiB here).
 
-Compact output holds the winning profiles and the embeddings needed to seed restarts. It can reproduce a bootstrap from its stream instead of storing one count matrix per replicate. Only the final profiles are needed for grouping. With `detail=True`, Libretto keeps each replicate’s winning fit, including winners excluded by filtering. Just the extra $P,A,W,H$ matrices add $16R_0(F+N)S$ bytes, about 1,294 MiB in this example. Peak memory also includes active fits, queued results, trees and, for a cleaned cohort, the initial discovery.
+During discovery Libretto holds the winning profiles and the embeddings needed to seed restarts. It can reproduce a bootstrap from its stream instead of storing one count matrix per replicate. Only the final profiles are needed for grouping. With `detail=True`, Libretto keeps each replicate’s winning fit, including winners excluded by filtering. Just the extra $P,A,W,H$ matrices add $16R_0(F+N)S$ bytes, about 1,294 MiB in this example. Peak memory also includes active fits, queued results, trees and, for a cleaned cohort, the initial discovery.
 
 ### What the optimizations preserve
 

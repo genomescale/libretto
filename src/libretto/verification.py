@@ -1,4 +1,4 @@
-"""Validate discovery evidence before any calibration calculation."""
+"""Validate recorded decisions, matrix identities and discovery results."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -9,13 +9,13 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from .data import Matrix, Record, burdens, fingerprint, has_mask, labels, matrix, validate_seed
-from .numerics import SOLVER
 from . import provenance
+from .discovery import REPLICATE_FIELDS
 from ._kl import _GAP
 from .screening import (_component, _proposals, _removals, _trace, screen_parameters,
                         survivor_offsets)
 from .selection import retain, select_rank, stability
-from .settings import (CONVENTIONS, bootstrap_trials, draw_declarations, penalty_value, positive_int,
+from .settings import (CONVENTIONS, bootstrap_trials, draw_declarations, methods, penalty_value, positive_int,
                        rank_grid, validate_settings)
 
 
@@ -60,11 +60,13 @@ def _check_errors(samples, total, n, name="reconstruction"):
              f"inconsistent total {name} error")
 
 
-def _check_fit_errors(fit, settings, n, *, pooled=False):
+def _check_fit_errors(fit, settings, *, pooled=False):
     _require(type(fit.converged) is bool and type(fit.iterations) is int
              and 0 <= fit.iterations <= settings.max_iter, "invalid replicate iterations or convergence")
     _require(type(fit.internal_error) in (int, float) and 0 <= fit.internal_error < math.inf,
              "invalid internal error")
+    _require(type(fit.total_error) in (int, float) and 0 <= fit.total_error < math.inf,
+             "invalid total error")
     if pooled:
         _require(fit.converged and fit.iterations == 0, "invalid pooled rank one fit")
     elif fit.converged:
@@ -72,28 +74,37 @@ def _check_fit_errors(fit, settings, n, *, pooled=False):
                  and fit.iterations % settings.check_interval == 0, "invalid stopping iteration")
     else:
         _require(fit.iterations == settings.max_iter, "incomplete replicate")
-    _check_errors(fit.sample_errors, fit.total_error, n)
 
 
 def _check_screen(source, H):
     screen, d = source.screen, source.initial
-    _require(screen.completed is True and screen.operation == "screen"
+    _require(screen.producer == source.producer
              and screen.specimens == d.specimens and screen.positions == d.positions
              and screen.X_id == d.X_id and screen.H_id == d.H_id, "screen inputs")
-    n = len(d.specimens)
+    _require(all(type(item.component) is int for item in screen.evidence)
+             and tuple(item.component for item in screen.evidence) == d.components, "screen components")
+    _check_screen_trace(screen, H, d.burdens)
+    removed, outcome = _removals(screen.proposed, len(d.specimens))
+    _require(screen.removed == source.history.removed == removed and screen.outcome == outcome,
+             "screen removals")
+
+
+def _check_screen_trace(screen, H=None, totals=None):
+    """Replay the decisions from the recorded Ginis, or recompute them from H."""
+    _require(screen.completed is True and screen.operation == "screen", "incomplete screen")
+    _check_methods(screen)
+    n = len(screen.specimens)
     params = screen_parameters(n)
     _require(type(screen.limit) is int and all(screen[k] == v for k, v in params.items()),
              "screen thresholds or reduction")
-    _require(all(type(item.component) is int for item in screen.evidence)
-             and tuple(item.component for item in screen.evidence) == d.components, "screen components")
-    positions = set(d.positions)
+    positions = set(screen.positions)
     for item in screen.evidence:
         tested = {t.position for t in item.tests}
         _require(len(tested) == len(item.tests) and tested <= positions
                  and all(type(p) is int for p in tested), "screen positions")
         _require(all(type(t.accepted) is bool for t in item.tests), "screen decisions")
         if H is not None:
-            expected = _component(H[item.component], d.burdens, d.positions, screen.limit,
+            expected = _component(H[item.component], totals, screen.positions, screen.limit,
                                   item.component)
         else:
             # Equal ratios can cancel to slightly below zero in the sequential sum.
@@ -105,11 +116,8 @@ def _check_screen(source, H):
             candidates = ((t.position, t.gini) for t in item.tests)
             expected = _trace(item.component, item.initial_gini, candidates, screen.limit)
         _require(item == expected, f"screen decisions for component {item.component}")
-    proposed = _proposals(screen.evidence, d.positions, d.specimens)
+    proposed = _proposals(screen.evidence, screen.positions, screen.specimens)
     _require(screen.proposed == proposed, "screen proposals")
-    removed, outcome = _removals(proposed, n)
-    _require(screen.removed == source.history.removed == removed and screen.outcome == outcome,
-             "screen removals")
 
 
 def _check_history(history):
@@ -142,8 +150,8 @@ def _check_panel(panel, references):
 
 
 def _check_catalog(d):
-    _require(d.completed is True and d.operation in ("match", "refit")
-             and d.producer.package == __package__, "catalog operation")
+    _require(d.completed is True and d.operation in ("match", "refit"), "catalog operation")
+    _check_methods(d)
     for axis, named in (("channels", "row_named"), ("references", "reference_named"),
                         ("targets", "target_named")):
         names = d[axis]
@@ -227,9 +235,8 @@ def _check_starts(row, settings):
             source = None
             if restarts and max(restarts) > max(initial):
                 source = medoids[restarts.index(max(restarts))]
-            _require(type(fit.restart_from) is type(source) and fit.restart_from == source
-                     and (source is not None or fit.screen_error == fit.total_error),
-                     "restart winner or screening error")
+            _require(type(fit.restart_from) is type(source) and fit.restart_from == source,
+                     "restart winner")
 
 
 def _check_rank(row, settings, n):
@@ -238,10 +245,16 @@ def _check_rank(row, settings, n):
     _require(dimension == (settings.embedding_dimension or row.rank), "embedding dimension")
     _require(len(row.replicates) == settings.replicates and len(row.retained) > 0, "replicate evidence")
     _check_errors(row.sample_errors, row.total_error, n)
+    expected_fields = set(REPLICATE_FIELDS)
     for index, fit in enumerate(row.replicates):
         with _at(f"replicate {index}"):
+            _require(fit.keys() == expected_fields, "unexpected replicate fields")
             _require(type(fit.replicate) is int and fit.replicate == index, "replicate index")
-            _check_fit_errors(fit, settings, n, pooled=row.rank == 1)
+            _check_fit_errors(fit, settings, pooled=row.rank == 1)
+            _require(type(fit.screen_error) in (int, float) and 0 <= fit.screen_error < math.inf,
+                     "invalid screening error")
+            _require(fit.restart_from is not None or fit.screen_error == fit.total_error,
+                     "inconsistent screening and total errors")
     evidence = row.filter_evidence
     before = [dict(total_error=fit.screen_error) for fit in row.replicates]
     retained, expected = retain(before, settings)
@@ -267,20 +280,27 @@ def _check_rank(row, settings, n):
     scores = _vector(row.silhouettes, row.rank, "silhouettes", -1, 1)
     if row.rank == 1 or len(retained) == 1:
         _require((scores == 1).all(), "conventional silhouettes")
-    summary = stability(scores, supports, len(retained)/settings.replicates, settings)
-    _require(type(row.stable) is bool and all(row[k] == v for k, v in summary.items()),
-             "consensus stability or silhouettes")
+    summary = stability(scores, supports, len(retained)/settings.replicates)
+    _require(all(row[k] == v for k, v in summary.items()), "consensus silhouettes or retention")
 
 
-def _check_controls(d):
+def _check_methods(d):
     _require(d.producer.package == __package__ and isinstance(d.producer.version, str)
-             and d.producer.version, "unsupported producer")
-    for key, value in CONVENTIONS.items():
-        _require(d[key] == value, f"unsupported {key} convention")
-    _require(d.solver == d.producer.solver == SOLVER, "unsupported solver convention")
+             and d.producer.version.strip(), "unsupported producer")
+    _require("solver" not in d.producer and "solver" not in d, "unexpected shared solver")
     _require(d.producer.arithmetic == "binary64", "unsupported arithmetic convention")
     _require(isinstance(d.producer.python, str) and isinstance(d.producer.build, str)
              and isinstance(d.producer.libraries, Mapping), "producer build")
+    ranks = ()
+    if d.operation in ("cohort", "discover"):
+        ranks = (d.initial if d.operation == "cohort" else d).selection.tested_ranks
+    _require(d.methods == methods(d.operation, ranks), "unsupported method convention")
+
+
+def _check_controls(d):
+    _check_methods(d)
+    for key, value in CONVENTIONS.items():
+        _require(d[key] == value, f"unsupported {key} convention")
     _require(d.seed_origin in ("explicit", "generated"), "unknown seed origin")
     validate_seed(d.seed)
     positive_int(d.workers, "workers")
@@ -328,8 +348,7 @@ def _check_pass(d, history):
     _require(tuple(item.rank for item in d.ranks) == tested == d.selection.tested_ranks, "tested grid")
     _require(type(d.selection.selected_rank) is type(d.rank) is int and d.rank in tested
              and d.selection.selected_rank == d.rank, "selected rank")
-    for group in (d.selection.tested_ranks, d.selection.stable_ranks):
-        _require(all(type(k) is int for k in group), "selection rank indices")
+    _require(all(type(k) is int for k in d.selection.tested_ranks), "selection rank indices")
     _check_components(d.components, d.rank)
     _require("match" in d and "refit" in d, "catalog evidence")
     for key in ("match", "refit"):
@@ -351,11 +370,15 @@ def _check_pass(d, history):
              and (f.positions or tuple(range(n))) == d.positions
              and f.totals == d.burdens and f.penalty == s.refit_penalty,
              "refitting inputs")
+    panel_losses = {}
     for row in d.ranks:
         with _at(f"rank {row.rank}"):
             _check_rank(row, s, n)
             _check_panel(row.panel, d.match.references)
-            _vector(row.channel_loss, n, "channel loss")
+            loss = _vector(row.channel_loss, n, "channel loss")
+            previous = panel_losses.setdefault(row.panel, loss)
+            _require(previous is loss or np.array_equal(previous, loss),
+                     "different channel losses for identical panel")
     decision = select_rank(d.ranks, n)
     for key, value in Record(decision).items():
         if key != "warnings":
@@ -539,7 +562,7 @@ def _verify(X, discovery, W, diagnostics, H, pass_name, *, cohort):
         observations[key] = Record(
             X=populations[key], W=w, pass_name=key, positions=d.positions, rank=d.rank,
             settings=d.settings, seed=d.seed, workers=d.workers, scope=scope,
-            warnings=warnings, producer=d.producer, history=d.history,
+            warnings=warnings, producer=d.producer, methods=d.methods, history=d.history,
             checked=("X", "W", "H") if discovery is not None or H is not None else ("X", "W"))
     if cohort:
         return Record(initial=observations["initial"], cleaned=observations.get("cleaned"))
@@ -549,7 +572,11 @@ def _verify(X, discovery, W, diagnostics, H, pass_name, *, cohort):
 def verify(X: Matrix | ArrayLike, *, discovery: Record | None = None,
            W: Matrix | ArrayLike | None = None, diagnostics: Record | None = None,
            H: Matrix | ArrayLike | None = None, pass_name: str | None = None) -> Record:
-    """Resolve an observed pass from one complete result or W plus diagnostic evidence."""
+    """Check the recorded decisions and the identities of X, W and any supplied H.
+
+    The returned scope describes specimen coverage. Verification does not
+    recompute named attribution, which requires the original catalog.
+    """
     try:
         return _verify(X, discovery, W, diagnostics, H, pass_name, cohort=False)
     except (TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as exc:

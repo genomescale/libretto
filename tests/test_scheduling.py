@@ -67,7 +67,7 @@ def test_seeded_replay_when_later_rank_finishes_first(monkeypatch):
     assert serial.selection == parallel.selection
     assert serial.warnings == parallel.warnings
     for a, b in zip(serial.ranks, parallel.ranks, strict=True):
-        assert a.retained == b.retained and a.groups == b.groups and a.stable == b.stable
+        assert a.retained == b.retained and a.groups == b.groups
         for key in ("W", "H", "sample_errors", "supports", "silhouettes", "channel_loss"):
             np.testing.assert_equal(a[key], b[key])
         for left, right in zip(a.fits, b.fits, strict=True):

@@ -109,6 +109,9 @@ def numeric_array(values, *, signed=False):
         if has_mask(values.data):
             raise ValueError("masked sparse entries are not observations")
         values = values.toarray()
+    elif hasattr(values, "columns") or (hasattr(values, "dims") and hasattr(values, "coords")):
+        raise ValueError("implicit table conversion would discard labels. Use "
+                         "Matrix(table.to_numpy(), rows=..., cols=...) or pass positional values explicitly")
     # Inspect heterogeneous Python sequences before NumPy can round large integers.
     raw = np.asarray(values) if isinstance(values, np.ndarray) else np.asarray(values, dtype=object)
     if raw.ndim != 2 or min(raw.shape) == 0:

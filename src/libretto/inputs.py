@@ -73,19 +73,9 @@ def load_counts(counts, mutation_table, sample_id) -> Matrix:
             raise ValueError("--mutation-table requires --sample-id")
         return _mutation_counts(Path(mutation_table), sample_id)
     x = read_matrix(counts, numeric="counts")
-    # Pipeline count exports may include two bootstrap bounds for the specimen.
-    names = set(x.cols)
-    bounds = names.intersection(f"{sid}_CI_{end}" for sid in names for end in ("Low", "High"))
-    if bounds and sample_id is None:
-        specimens = names - bounds
-        if len(specimens) != 1 or bounds != {f"{sid}_CI_{end}" for sid in specimens for end in ("Low", "High")}:
-            raise ValueError(f"{counts}: select a specimen with --sample-id to exclude confidence bounds")
-        sample_id, = specimens
-    if sample_id in bounds:
-        raise ValueError(f"{counts}: cannot select confidence bound {sample_id!r} as a specimen")
     system = _channel_system(x)
     if sample_id is not None:
-        if sample_id not in names:
+        if sample_id not in x.cols:
             raise ValueError(f"{counts}: no specimen column named {sample_id!r}")
         i = x.cols.index(sample_id)
         return Matrix(x.values[:, i:i + 1], x.rows if x.row_named else None, [sample_id],

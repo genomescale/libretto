@@ -4,6 +4,7 @@ import pytest
 from threadpoolctl import threadpool_limits
 
 import libretto as li
+from libretto import catalog
 from libretto._prediction import scorer
 from libretto.discovery import _stream
 from libretto.optimizer import prepare, run_fit
@@ -22,6 +23,33 @@ OPTS = dict(seed=46, replicates=12, max_rank=3, max_iter=8, min_iter=2,
 @pytest.fixture(scope="module")
 def serial():
     return li.discover(X, catalog=C, **OPTS)
+
+
+def test_discovery_and_standalone_defaults():
+    settings = li.defaults()
+    assert settings.max_rank == 20
+    assert li.match(X, C).penalty == settings.match_penalty == .01
+    assert li.refit(X, C).penalty == settings.refit_penalty == .001
+
+
+@pytest.mark.parametrize("dimension", [None, 1])
+def test_tied_ordinary_starts_keep_first_fit(monkeypatch, tmp_path, dimension):
+    trials = []
+
+    def tied(*args, **kwargs):
+        trial = run_fit(*args, **kwargs)
+        trials.append(trial["W"])
+        trial["last_checked_objective"] = 1.
+        return trial
+
+    monkeypatch.setattr("libretto.discovery.run_fit", tied)
+    result = li.discover(X, catalog=C, seed=46, min_rank=2, max_rank=2, starts=2, replicates=1,
+                         max_medoids=0, detail=True, max_iter=2, embedding_dimension=dimension)
+    first, second = trials
+    assert not np.array_equal(first, second)
+    restored = li.load(li.save(result, tmp_path / "tied"))
+    np.testing.assert_array_equal(restored.W, first)
+    np.testing.assert_array_equal(restored.fits[0].W, first)
 
 
 def test_frozen_sources_and_shared_resamples(serial):
@@ -136,6 +164,107 @@ def test_sbs_cleanup_keeps_raw_solution(tmp_path):
     saved = li.load(li.save(result, tmp_path / "match"))
     np.testing.assert_array_equal(saved.raw_B, result.raw_B)
     assert saved.fits == result.fits
+
+
+def test_cleanup_exempts_the_sole_reference(tmp_path):
+    c = np.full((96, 1), .0095)
+    c[0] = .0975
+    result = li.match(np.eye(96, 1), c)
+    restored = li.load(li.save(result, tmp_path / "sole"))
+    assert restored.cleanup and restored.fits[0].removed == ()
+    np.testing.assert_array_equal(restored.B, [[1.]])
+
+
+@pytest.mark.parametrize("boundary,removed", [
+    ("channel", [True, True, False]),   # contribution > 0.01
+    ("sum", [True, False, False]),      # total < 0.15
+    ("peak", [True, False, False]),     # peak ratio < 0.25
+])
+def test_cleanup_strict_boundaries(boundary, removed):
+    # Supply exact weights so solver error cannot blur an adjacent-float test.
+    threshold = {"channel": .01, "sum": .15, "peak": .125}[boundary]
+    for value, drop in zip([np.nextafter(threshold, 0.), threshold, np.nextafter(threshold, 1.)],
+                           removed, strict=True):
+        c = np.zeros((96, 2))
+        p = np.zeros(96)
+        c[0, 0] = p[0] = 1.
+        c[:2, 1] = .5
+        weight = value
+        if boundary == "channel":
+            weight = .25
+            c[:, 0] = np.r_[.14, value, np.full(94, (.11 - value) / 94)] / weight
+        elif boundary == "peak":
+            p[:2] = .5
+        w = np.array([weight, 1. - weight])
+        _, discarded, _ = catalog._cleanup(c, p, w, 0.)
+        assert discarded.tolist() == ([0] if drop else [])
+
+
+def test_cleanup_removes_two_signatures_before_one_unpenalized_refit(monkeypatch, tmp_path):
+    c = np.full((96, 3), .05 / 96)
+    c[0, 0] += .95
+    c[1:48, 1] += .95 / 47
+    c[48:, 2] += .95 / 48
+    p = c @ [.8, .1, .1]
+    calls = []
+    solve = catalog.solve
+
+    def track(basis, target, penalty):
+        calls.append((basis.shape[1], penalty))
+        return solve(basis, target, penalty)
+
+    monkeypatch.setattr(catalog, "solve", track)
+    result = li.match(p[:, None], c)
+    assert calls == [(3, .01), (1, 0.)]
+    saved = li.load(li.save(result, tmp_path / "cleaned"))
+    fit, = saved.fits
+    assert fit.removed == (1, 2)
+    np.testing.assert_allclose(saved.raw_B[:, 0], [.8, .1, .1], atol=1e-7)
+    np.testing.assert_array_equal(saved.B[:, 0], [1., 0., 0.])
+    assert fit.objective == pytest.approx(.03)
+    assert fit.final_kl == pytest.approx(p @ np.log(p / c[:, 0]), abs=1e-12)
+
+
+def test_unresolved_cleanup_reloads_without_a_final_loss(tmp_path):
+    c = np.full((96, 2), 1 / 96)
+    c[:, 0] = np.eye(96)[0]
+    # Removal of the diffuse second column leaves occupied channels uncovered.
+    result = li.match(np.column_stack((c[:, 0], c @ [.8, .2])), c)
+    saved = li.load(li.save(result, tmp_path / "unresolved"))
+    assert saved.panel == (0,) and saved.fits[1].removed == (1,)
+    assert saved.fits[1].final_kl is None and saved.warnings
+    np.testing.assert_array_equal(saved.B[:, 1], 0.)
+
+
+def test_reconstruction_reconciles_supplied_and_saved_metadata(tmp_path):
+    def counts(position=None, system=None):
+        return li.Matrix([[8], [2]], cols=["S"], positions=position, channel_system=system)
+
+    c = np.eye(2)
+    result = li.refit(counts([2], "alpha"), c)
+    saved = li.load(li.save(result, tmp_path / "refit"))
+    for x in (counts(), counts([2], "alpha")):
+        np.testing.assert_allclose(li.reconstruct(x, c, saved).cosine, 1.)
+    with pytest.raises(ValueError, match="positions"):
+        li.reconstruct(counts([8]), c, saved)
+    with pytest.raises(ValueError, match="channel systems"):
+        li.reconstruct(counts(system="beta"), c, saved)
+    beta = li.Matrix(c, channel_system="beta")
+    with pytest.raises(ValueError, match="channel systems"):
+        li.reconstruct(counts(), beta, saved)
+    unstated = li.refit(counts(), c)
+    li.reconstruct(counts([2], "beta"), beta, unstated)
+    with pytest.raises(ValueError, match="channel systems"):
+        li.reconstruct(counts(system="alpha"), beta, unstated)
+
+
+def test_reconstruction_cosine_at_extreme_burdens():
+    x = np.array([[1e-200, 1e160, 0.], [1e-200, 1e160, 0.]])
+    c = np.ones((2, 1))
+    result = li.reconstruct(x, c, li.refit(x, c))
+    np.testing.assert_allclose(result.cosine, [1., 1., np.nan], rtol=1e-15)
+    np.testing.assert_array_equal(result.fitted, x.T)
+    np.testing.assert_array_equal(result.probabilities[2], 0.)
 
 
 def test_refit_zero_specimen_and_restricted_panel(tmp_path):

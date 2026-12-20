@@ -97,7 +97,7 @@ def test_filter_evidence():
 @pytest.mark.parametrize("change", [
     dict(silhouettes=[np.nan, 1.]), dict(groups=((0, 1), (1, 2))),
     dict(supports=[3, 1]), dict(pooled_silhouette=.5), dict(mean_silhouette=.4),
-    dict(min_silhouette=.2), dict(stable=False), dict(retained_fraction=.3),
+    dict(min_silhouette=.2), dict(retained_fraction=.3),
     dict(channel_loss=[1.]), dict(channel_loss=[0., 0., 0., 0.]), dict(retained_converged=1),
     dict(embedding_dimension=5), dict(retained=[0]), dict(converged=1),
 ])
@@ -124,7 +124,7 @@ def test_stopping_and_alignment_evidence(run):
 
 def test_selection_summary(run):
     d = run.initial.diagnostics
-    for change in (dict(stable_ranks=()), dict(specimen_limit=True),
+    for change in (dict(specimen_limit=True),
                    dict(channel_deviance=(0., 1.)), dict(channel_partitions=1),
                    dict(selected_rank=1), dict(rule="unknown")):
         bad = li.Record(d, selection=li.Record(d.selection, **change))
@@ -271,7 +271,7 @@ def test_equal_ratios_survive_standalone_trace_check(tmp_path):
     assert li.verify_cohort(x, discovery=r).cleaned is None
 
 
-@pytest.mark.parametrize("key", ["solver", "generator", "sampling", "ordering", "streams"])
+@pytest.mark.parametrize("key", ["methods", "generator", "sampling", "ordering", "streams"])
 def test_cohort_header_conventions(run, key):
     bad = li.Record(run.diagnostics, **{key: "unknown"})
     with pytest.raises(ValueError, match="convention"):
@@ -378,12 +378,60 @@ def test_incompatible_and_compatible_producers(run):
         return li.Record(d, producer=producer, match=li.Record(d.match, producer=producer),
                          refit=li.Record(d.refit, producer=producer))
 
-    for key in ("arithmetic", "solver"):
-        altered = produced_by(**{key: "unknown"})
-        with pytest.raises(ValueError, match=key):
-            li.verify(X, W=r.W, diagnostics=altered, pass_name="initial")
+    with pytest.raises(ValueError, match="arithmetic"):
+        li.verify(X, W=r.W, diagnostics=produced_by(arithmetic="unknown"), pass_name="initial")
+    for bad in (produced_by(solver="nnls"), li.Record(d, solver="nnls")):
+        with pytest.raises(ValueError, match="solver"):
+            li.verify(X, W=r.W, diagnostics=bad, pass_name="initial")
+    wrong = li.Record(d.match, methods={"match": "nnls"})
+    with pytest.raises(ValueError, match="method"):
+        li.verify(X, W=r.W, diagnostics=li.Record(d, match=wrong), pass_name="initial")
     altered = produced_by(python="another-build")
     checked = li.verify(X, W=r.W, diagnostics=altered, pass_name="initial")
     warning, = checked.warnings
     assert warning.kind == "version" and warning.observed == altered.producer
     assert warning.executing.python == d.producer.python
+
+
+def test_methods_describe_only_the_operations_that_ran(run, tmp_path):
+    assert "solver" not in li.provenance()
+    for r, expected in [(li.refit(X, CATALOG), {"refit": "sparse_kl"}),
+                        (li.match(X, CATALOG), {"match": "sparse_kl"}),
+                        (li.screen(X, X), {"screen": "gini"})]:
+        saved = li.load(li.save(r, tmp_path / r.operation))
+        assert saved.diagnostics.methods == expected
+        assert "solver" not in saved.diagnostics.producer
+    d = li.load(li.save(run, tmp_path / "cohort")).diagnostics
+    assert d.methods == {**d.initial.methods, "screen": "gini"}
+    assert d.screen.methods == {"screen": "gini"}
+    for observed in (d.initial, d.cleaned):
+        assert observed.methods.rank_one == "pooled"
+        assert observed.methods.fit == "cornet"
+        assert "NNLS" in observed.methods.projection
+        assert observed.methods.selection == "channel_minimum"
+        assert observed.methods.prediction == "multiplicative_updates"
+        assert observed.methods.match == observed.methods.refit == "sparse_kl"
+        assert observed.match.methods == {"match": "sparse_kl"}
+        assert observed.refit.methods == {"refit": "sparse_kl"}
+    for k in (1, 2):
+        r = li.discover(X, catalog=CATALOG, min_rank=k, max_rank=k, max_iter=1, replicates=1, seed=2)
+        assert ("rank_one" in r.diagnostics.methods) == (k == 1)
+        assert ("fit" in r.diagnostics.methods) == (k > 1)
+    isolated = li.fit(X, 1, seed=2, max_iter=1)
+    assert isolated.diagnostics.methods.fit == "cornet"
+    assert set(isolated.diagnostics.methods) == {"fit", "projection"}
+
+
+def test_same_panel_requires_identical_per_specimen_losses():
+    x = np.array([[12, 7, 11, 31, 3], [9, 18, 7, 4, 3], [5, 9, 14, 3, 2], [8, 31, 5, 6, 19]])
+    run = li.discover(x, catalog=[[.6], [.25], [.1], [.05]], seed=46,
+                      replicates=1, max_rank=2, max_iter=2)
+    d = run.diagnostics
+    a, b = d.ranks
+    assert a.panel == b.panel
+    losses = b.channel_loss.copy()
+    losses[:2] = losses[:2][::-1]
+    assert losses[0] != losses[1] and losses.mean() == a.channel_loss.mean()
+    altered = li.Record(d, ranks=(a, li.Record(b, channel_loss=losses)))
+    with pytest.raises(ValueError, match="identical panel"):
+        li.verify(x, W=run.W, H=run.H, diagnostics=altered)

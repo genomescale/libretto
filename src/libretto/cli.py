@@ -120,8 +120,6 @@ def parser():
         p.add_argument("--filter-multiplier", type=float,
                        help=f"maximum MADs above median reconstruction error (default {scientific.filter_multiplier})")
         p.add_argument("--burden-multiplier", type=lambda s: None if s == "none" else float(s))
-        for name in ("mean-threshold", "min-threshold", "retention-threshold"):
-            p.add_argument("--" + name, type=float, help="stability diagnostic only")
         for name in ("match-penalty", "refit-penalty"):
             p.add_argument("--" + name, type=float)
     return root
@@ -209,6 +207,7 @@ def _run(command, args, notices):
         if diagnostics:
             run = result.final if command == "cohort" else result
             summary = dict(tool=__package__, version=__version__, operation=command,
+                           methods=encode(result.diagnostics.methods),
                            inputs=files, warnings=[*notices, *encode(result.warnings)],
                            outputs=sorted(p.name for p in stage.iterdir()),
                            elapsed_seconds=time.monotonic() - start)

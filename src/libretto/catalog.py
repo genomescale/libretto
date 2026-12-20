@@ -10,7 +10,7 @@ from numpy.typing import ArrayLike
 from .data import Matrix, Record, burdens, fingerprint, labels, matrix
 from . import provenance
 from ._kl import solve
-from .settings import MATCH_PENALTY, REFIT_PENALTY, penalty_value
+from .settings import MATCH_PENALTY, REFIT_PENALTY, methods, penalty_value
 
 
 def normalized_profiles(values):
@@ -22,17 +22,22 @@ def normalized_profiles(values):
     return values / mass
 
 
-def validate_catalog(x, catalog, cleanup):
-    if x.row_named != catalog.row_named or x.rows != catalog.rows:
-        raise ValueError("catalog and target channel identities and order must match")
-    if x.channel_system and catalog.channel_system and x.channel_system != catalog.channel_system:
-        raise ValueError("conflicting catalog and target channel systems")
-    if min(burdens(catalog)) <= 0:
-        raise ValueError("catalog columns must have positive mass")
-    system = x.channel_system or catalog.channel_system
+def _is_sbs96(x, catalog, saved_system=None):
+    system = x.channel_system or catalog.channel_system or saved_system
+    if any(name and name != system for name in (x.channel_system, catalog.channel_system, saved_system)):
+        raise ValueError("conflicting channel systems")
     sbs = len(catalog.rows) == 96 and system in (None, "SBS96")
     if system == "SBS96" and not sbs:
         raise ValueError("SBS96 requires 96 channels")
+    return sbs
+
+
+def validate_catalog(x, catalog, cleanup):
+    if x.row_named != catalog.row_named or x.rows != catalog.rows:
+        raise ValueError("catalog and target channel identities and order must match")
+    sbs = _is_sbs96(x, catalog)
+    if min(burdens(catalog)) <= 0:
+        raise ValueError("catalog columns must have positive mass")
     if cleanup is None:
         return sbs
     if not isinstance(cleanup, (bool, np.bool_)) or (cleanup and not sbs):
@@ -40,7 +45,7 @@ def validate_catalog(x, catalog, cleanup):
     return bool(cleanup)
 
 
-def _cleanup(c, p, weights):
+def _cleanup(c, p, weights, kl):
     """Test all raw contributions simultaneously, then re-estimate just once."""
     keep = weights > 0
     for j in np.flatnonzero(keep & (weights < 1)):
@@ -50,11 +55,12 @@ def _cleanup(c, p, weights):
             keep[j] = False
     removed = np.flatnonzero((weights > 0) & ~keep)
     if not len(removed):
-        return weights, removed
+        return weights, removed, kl
     after = np.zeros_like(weights)
+    post = None
     if keep.any() and c[p > 0][:, keep].any(axis=1).all():
-        after[keep] = solve(c[:, keep], p, 0.)[0]
-    return after, removed
+        after[keep], post, _, _ = solve(c[:, keep], p, 0.)
+    return after, removed, post
 
 
 def _fit(x, catalog, penalty, *, matching, cleanup, panel=None):
@@ -82,19 +88,14 @@ def _fit(x, catalog, penalty, *, matching, cleanup, panel=None):
         p = x.values[:, i] / float(total)
         try:
             w, kl, gap, visits = solve(c, p, penalty)
-            after, removed = _cleanup(c, p, w) if cleanup else (w, ())
+            after, removed, post = _cleanup(c, p, w, kl) if cleanup else (w, (), kl)
         except (ArithmeticError, ValueError) as exc:
             raise type(exc)(f"target {x.cols[i]!r}: {exc}") from exc
         if matching:
             raw[indices, i] = w
         weights[indices, i] = after
-        post = kl
-        if not after.any():
+        if post is None:
             warnings.append(f"profile {x.cols[i]!r} unresolved after cleanup")
-            post = None
-        elif len(removed):
-            use = p > 0
-            post = max(0., float(p[use] @ (np.log(p[use]) - np.log((c @ after)[use]))))
         fits.append(Record(kl=kl, gap=gap, visits=int(visits),
                            objective=kl + penalty * np.count_nonzero(w),
                            removed=tuple(allowed[j] for j in removed), final_kl=post))
@@ -105,7 +106,8 @@ def _fit(x, catalog, penalty, *, matching, cleanup, panel=None):
         arrays = dict(B=weights, raw_B=raw)
     else:
         arrays = dict(E=weights * np.asarray(totals, dtype=float), fractions=weights)
-    d = Record(operation="match" if matching else "refit", completed=True, producer=provenance(),
+    operation = "match" if matching else "refit"
+    d = Record(operation=operation, methods=methods(operation), completed=True, producer=provenance(),
                references=catalog.cols, reference_named=catalog.col_named, targets=x.cols,
                target_named=x.col_named, positions=x.positions, channels=x.rows, row_named=x.row_named,
                channel_system=x.channel_system or catalog.channel_system, catalog_id=fingerprint(catalog),
@@ -134,7 +136,6 @@ def refit(X: Matrix | ArrayLike, catalog: Matrix | ArrayLike, *,
     return _fit(matrix(X), matrix(catalog), penalty, matching=False, cleanup=False, panel=panel)
 
 
-
 def reconstruct(X: Matrix | ArrayLike, catalog: Matrix | ArrayLike, result: Record) -> Record:
     """Recover expected counts, signature probabilities and cosine from a refit.
 
@@ -146,14 +147,21 @@ def reconstruct(X: Matrix | ArrayLike, catalog: Matrix | ArrayLike, result: Reco
     if (result.operation != "refit" or result.target_id != fingerprint(x)
             or result.catalog_id != fingerprint(catalog)):
         raise ValueError("refit does not match the supplied counts and catalog")
+    if x.positions is not None and result.positions is not None and x.positions != result.positions:
+        raise ValueError("conflicting specimen positions")
+    _is_sbs96(x, catalog, result.channel_system)
     profiles = normalized_profiles(catalog.values)
     joint = result.E.T[:, None, :] * profiles
     fitted = joint.sum(axis=2)
     np.divide(joint, fitted[:, :, None], out=joint, where=fitted[:, :, None] > 0)
     rows, channels = np.nonzero(fitted == 0)
     joint[rows, channels] = result.fractions.T[rows]
-    counts = x.values.T
-    norms = np.linalg.norm(counts, axis=1) * np.linalg.norm(fitted, axis=1)
-    cosine = np.divide(np.sum(counts * fitted, axis=1), norms,
+    # Both spectra have the same burden. Work in fractions for the cosine
+    # so squaring very large or small counts cannot lose the entire vector.
+    scale = np.asarray(result.totals, dtype=float)[:, None]
+    scale[scale == 0.] = 1.
+    counts, predicted = x.values.T / scale, fitted / scale
+    norms = np.linalg.norm(counts, axis=1) * np.linalg.norm(predicted, axis=1)
+    cosine = np.divide(np.sum(counts * predicted, axis=1), norms,
                        out=np.full(len(norms), np.nan), where=norms > 0)
     return Record(fitted=fitted, probabilities=joint, cosine=cosine)

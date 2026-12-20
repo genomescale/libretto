@@ -5,7 +5,6 @@ import csv
 import gzip
 import hashlib
 import io
-from itertools import chain
 import json
 import math
 import os
@@ -20,8 +19,6 @@ import zlib
 import numpy as np
 
 from .data import Matrix, Record
-
-_FORMAT = 4
 
 
 def _reject(text):
@@ -80,10 +77,13 @@ def _number(text, numeric):
     return integer
 
 
+_GZIP_SUFFIXES = (".gz", ".bgz")
+
+
 @contextmanager
 def table_input(path: Path, contents: bytes | None = None):
     """Open a plain or compressed UTF-8 table, including files with a BOM."""
-    compressed = path.suffix.lower() in (".gz", ".bgz")
+    compressed = path.suffix.lower() in _GZIP_SUFFIXES
     try:
         if contents is None:
             source = gzip.open(path, "rb") if compressed else path.open("rb")
@@ -114,6 +114,27 @@ def read_catalog(path: Path) -> tuple[Matrix, str]:
     return _read_matrix(path, None, "real", contents), hashlib.sha256(contents).hexdigest()
 
 
+def _delimiter(path, stream):
+    stem = path.with_suffix("") if path.suffix.lower() in _GZIP_SUFFIXES else path
+    if delimiter := {".tsv": "\t", ".csv": ","}.get(stem.suffix.lower()):
+        return delimiter
+    # A quoted header can span lines or contain the other delimiter. For
+    # unnamed formats require one consistent header and first data record.
+    candidates = []
+    for delimiter in ("\t", ","):
+        reader = csv.reader(stream, delimiter=delimiter, strict=True)
+        try:
+            width = len(next(reader, ()))
+            if width >= 2 and len(next(reader, ())) == width:
+                candidates.append(delimiter)
+        except csv.Error:
+            pass
+        stream.seek(0)
+    if len(candidates) != 1:
+        raise ValueError(f"{path}: cannot determine delimiter, use a .tsv or .csv extension")
+    return candidates[0]
+
+
 def _read_matrix(path, metadata, numeric, contents=None):
     if not isinstance(numeric, str) or numeric not in ("real", "counts", "integer"):
         raise ValueError("numeric must be real, counts or integer")
@@ -127,14 +148,13 @@ def _read_matrix(path, metadata, numeric, contents=None):
         if meta.get(axis) is not None and not isinstance(meta[axis], list):
             raise ValueError(f"{metadata}: {axis} must be an array or null")
     with table_input(path, contents) as f:
-        first = f.readline()
-        delimiter = "\t" if "\t" in first else ","
-        reader = csv.reader(chain([first], f), delimiter=delimiter, strict=True)
+        reader = csv.reader(f, delimiter=_delimiter(path, f), strict=True)
         header = next(reader, [])
         if len(header) < 2:
             raise ValueError(f"{path}: expected a label column and at least one target")
         rows, cols, values = [], header[1:], []
-        for line, row in enumerate(reader, 2):
+        for row in reader:
+            line = reader.line_num
             if len(row) != len(header):
                 raise ValueError(f"{path} line {line}: inconsistent columns")
             rows.append(row[0])
@@ -269,7 +289,7 @@ def _publish(result, path, *, prefix="", write_extra=None):
             raise ValueError(f"invalid result layout: {exc}") from exc
         evidence = encode(result.diagnostics)
         _bundle.pack_evidence(evidence)
-        write_json(stage / "diagnostics.json", dict(format=_FORMAT, package=__package__, **evidence))
+        write_json(stage / "diagnostics.json", dict(package=__package__, **evidence))
         np.savez(stage / "arrays.npz", **dict(arrays.values()))
         hashes = {p.name: _hash(p) for p in stage.iterdir()}
         write_json(stage / "result.json", dict(sources=_sources(hashes), **extra))
@@ -277,7 +297,7 @@ def _publish(result, path, *, prefix="", write_extra=None):
         if write_extra is not None:
             write_extra(stage)
         hashes.update({p.name: _hash(p) for p in stage.iterdir() if p.name not in hashes})
-        write_json(stage / "manifest.json", dict(format=_FORMAT, package=__package__, completed=True,
+        write_json(stage / "manifest.json", dict(package=__package__, completed=True,
                                                  operation=result.operation, sha256=hashes))
         os.rename(stage, path)
     return path
@@ -288,8 +308,8 @@ def load_diagnostics(path: str | Path) -> Record:
     from . import _bundle
 
     data = read_json(path)
-    if (not isinstance(data, dict) or type(data.get("format")) is not int or data.pop("format") != _FORMAT
-            or data.pop("package", None) != __package__ or data.get("completed") is not True):
+    if (not isinstance(data, dict) or data.pop("package", None) != __package__
+            or data.get("completed") is not True):
         raise ValueError("incomplete or unsupported diagnostics")
     try:
         diagnostics = _decode(data, None)
@@ -305,7 +325,7 @@ def load(path: str | Path) -> Record:
 
     path = Path(path)
     manifest = read_json(path / "manifest.json")
-    if (not isinstance(manifest, dict) or type(manifest.get("format")) is not int or manifest["format"] != _FORMAT
+    if (not isinstance(manifest, dict) or manifest.keys() != {"package", "completed", "operation", "sha256"}
             or manifest.get("completed") is not True or manifest.get("package") != __package__
             or not isinstance(manifest.get("sha256"), dict)):
         raise ValueError("incomplete or unsupported result")

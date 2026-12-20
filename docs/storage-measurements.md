@@ -1,11 +1,11 @@
 # Historical two-pass storage measurements
 
-These measurements cover the format 2 bundles tested on 17 December 2026.
+These measurements cover the bundles tested on 17 December 2026.
 **Discovery** refers to Libretto's predecessor, before pooled rank-one
 fits, repeated starts, medoid restarts and integrated catalog analysis.
 **NNLS calibration** refers to the separate catalog program formerly
 distributed under the Libretto name. Libretto now uses
-[format 4](files.md) and sparse KL matching and refitting. The historical
+[package-versioned results](files.md) and sparse KL matching and refitting. The historical
 sizes and timings below apply only to the earlier programs.
 
 Both programs used the same four-specimen test cohort. Screening removed
@@ -22,7 +22,7 @@ replicates for rediscovery.
 | NNLS calibration | 291,518 | 46,647 | 7.57 | 2.27 |
 
 Each byte count includes all regular files in a fresh bundle, including the
-manifest, TSV tables and JSON sidecars. The format 2 diagnostics occupy
+manifest, TSV tables and JSON sidecars. Those diagnostics occupy
 21,695 bytes for discovery and 43,451 bytes for NNLS calibration. Detailed fits add
 numerical arrays and result fields while the replicate decisions stay in
 the same place. Calibrating a detailed discovery produced the same size
@@ -35,7 +35,7 @@ on arm64 macOS with Python 3.12.2 and NumPy 2.5.5. Other verification and
 reporting changes landed during measurement.
 File sizes and timing ratios are observations of this small example.
 
-In both programs' format 2 bundles, enumerating the observed records by
+In both programs' bundles, enumerating the observed records by
 experiment, pass, rank and replicate gave eight distinct keys, each
 present once. The calibration tests also reloaded a complete initial
 calibration with a separately verified cleaned subset whose original

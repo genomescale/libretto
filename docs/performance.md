@@ -95,12 +95,19 @@ Python 3.12.2, NumPy 2.5.5, SciPy 1.18.1 and Numba 0.68.1.
 ## Replicate memory during discovery
 
 Every replicate still computes its original-scale projection and support
-checks. In compact mode workers return the profiles, errors, iteration
+checks. In compact mode workers return the profiles, error totals, iteration
 and convergence evidence, start and restart scores and warnings. Above
 rank one, the initial winners also retain the embeddings needed to seed
 restarts. The coordinator freezes the chosen restart sources until all
-survivors finish. With `detail=True`, the full winning fits remain available. Rank records and
-diagnostics share read-only evidence arrays.
+survivors finish. With `detail=True`, the full winning fits and their
+per-specimen errors remain available. Rank records and diagnostics share
+read-only evidence arrays.
+
+For a 96-channel, 100-specimen run at ranks 1–8 with 160 replicates and
+four starts, the compact `diagnostics.json` fell from 5.21 MB in 0.4.16 to
+0.87 MB in 0.4.17. The two-iteration cap in this storage check was for
+measuring the record size. The selected rank and numerical results agreed
+exactly after reload.
 
 This historical comparison predates the scheduling changes. It used a
 warm Numba cache and one worker. Counts were `np.random.default_rng(73).integers(1, 99, (96, n))`
@@ -121,6 +128,21 @@ that size is sensitive to run-to-run variation. At 2,000 specimens the
 median saving grew to 12.8 MiB. The same compact return applies at both
 sizes. Isolated prepared fits without a separate target also reuse their
 matrix, burdens and fingerprint.
+
+## Profile distances
+
+With R retained fits at rank K, comparing all profiles requires a dense
+(RK) × (RK) array. Libretto reuses the Gram matrix for cosine distances,
+copying its diagonal before normalizing up to 128 rows at a time.
+Restart selection and final alignment each compute their own distances
+because a restart can replace a profile.
+
+For 160 fits at K = 20, the isolated peak allocation fell from 234 to
+91 MiB. In a separate four-worker discovery comparison with 24 specimens
+and a two-iteration cap, peak process memory fell from 417 to 267 MiB.
+The Ward cuts, restart medoids, Hungarian groups and final profiles
+agreed exactly. These are single comparisons on arm64 macOS. Peak memory
+also depends on the numerical libraries, compilation and concurrent fits.
 
 ## Decision checks
 

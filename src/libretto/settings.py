@@ -8,6 +8,7 @@ from numbers import Integral, Real
 import numpy as np
 
 from .data import Record, validate_seed
+from .numerics import SOLVER
 
 MATCH_PENALTY = .01
 REFIT_PENALTY = .001
@@ -32,11 +33,31 @@ FIT_DEFAULTS = Record(embedding_dimension=None, max_iter=20000, min_iter=2000,
                       check_interval=10, tolerance=1e-8)
 
 
+def methods(operation, ranks=()):
+    """Identify numerical methods separately from the software that ran them."""
+    if operation == "fit":
+        return Record(fit="cornet", projection=SOLVER)
+    if operation in ("match", "refit"):
+        return Record({operation: "sparse_kl"})
+    if operation == "screen":
+        return Record(screen="gini")
+    if operation not in ("discover", "cohort") or not ranks:
+        raise ValueError("expected a discovery operation and tested ranks")
+    used = dict(projection=SOLVER, match="sparse_kl", prediction="multiplicative_updates",
+                selection="channel_minimum", refit="sparse_kl")
+    if 1 in ranks:
+        used["rank_one"] = "pooled"
+    if ranks[-1] > 1:
+        used["fit"] = "cornet"
+    if operation == "cohort":
+        used["screen"] = "gini"
+    return Record(used)
+
+
 def defaults() -> Record:
     """Scientific discovery defaults. Cleanup resolves from the channel system."""
     return Record(min_rank=1, max_rank=20, replicates=160, starts=4, max_medoids=4, bootstrap=True,
                   normalize=False, burden_multiplier=10., **FIT_DEFAULTS, filter_multiplier=5.,
-                  mean_threshold=.7, min_threshold=.2, retention_threshold=.2,
                   channel_seed=0, match_penalty=MATCH_PENALTY, refit_penalty=REFIT_PENALTY,
                   match_cleanup=None)
 
@@ -116,14 +137,12 @@ def validate_settings(settings: Mapping, n_samples: int, n_channels: int) -> Rec
     for key in ("bootstrap", "normalize"):
         if not isinstance(s[key], (bool, np.bool_)):
             raise ValueError(f"{key} must be boolean")
-    for key, lo, hi in (
-            ("burden_multiplier", 0, math.inf), ("filter_multiplier", 0, math.inf),
-            ("mean_threshold", -1, 1), ("min_threshold", -1, 1), ("retention_threshold", 0, 1)):
+    for key in ("burden_multiplier", "filter_multiplier"):
         value = s[key]
         if key == "burden_multiplier" and value is None:
             continue
         if (isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value)
-                or not lo <= value <= hi or (key == "burden_multiplier" and value == 0)):
+                or value < 0 or (key == "burden_multiplier" and value == 0)):
             raise ValueError(f"invalid {key}")
         s[key] = float(value)
     rank_grid(s, n_samples)

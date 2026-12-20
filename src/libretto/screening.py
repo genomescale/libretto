@@ -6,6 +6,7 @@ from numpy.typing import ArrayLike
 
 from .data import Matrix, Record, burdens, fingerprint, matrix
 from . import provenance
+from .settings import methods
 
 
 GATE = .65
@@ -108,7 +109,8 @@ def _screen(H, components, totals, specimens, positions, X_id, H_id, producer):
     evidence = [_component(row, totals, positions, params["limit"], c)
                 for c, row in zip(components, H, strict=True)]
     proposed = _proposals(evidence, positions, specimens)
-    return Record(operation="screen", completed=True, producer=producer, X_id=X_id, H_id=H_id,
+    return Record(operation="screen", methods=methods("screen"), completed=True, producer=producer,
+                  X_id=X_id, H_id=H_id,
                   specimens=specimens, positions=positions, **params,
                   evidence=evidence, proposed=proposed, removed=())
 

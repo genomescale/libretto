@@ -1,4 +1,4 @@
-"""One authoritative copy of each discovery decision in format 4."""
+"""One authoritative copy of each discovery decision in a result bundle."""
 import hashlib
 import json
 
@@ -24,7 +24,9 @@ def test_rank_evidence_and_detailed_fits(tmp_path):
     result = li.discover(X, catalog=CATALOG, max_rank=2, replicates=2, max_iter=2, detail=True, seed=0)
     path = li.save(result, tmp_path / "analysis")
     evidence = json.loads((path / "diagnostics.json").read_text())
-    assert evidence["format"] == 4 and evidence["package"] == "libretto"
+    assert evidence["package"] == "libretto" and evidence["producer"]["version"] == li.__version__
+    assert "format" not in evidence and "format" not in json.loads((path / "manifest.json").read_text())
+    assert all("sample_errors" not in f for r in evidence["ranks"] for f in r["replicates"])
     data = (path / "result.json").read_text()
     assert '"diagnostics"' not in data and '"internal_error"' not in data
     assert (path / "diagnostics.json").read_text().count('"internal_error"') == 4
@@ -41,24 +43,27 @@ def test_rank_evidence_and_detailed_fits(tmp_path):
                 assert fit.iterations == 0 and "last_checked_objective" not in fit
             assert fit.internal_error == recorded.internal_error
             np.testing.assert_array_equal(fit.H, raw.H)
-            assert fit.sample_errors is recorded.sample_errors
+            assert "sample_errors" not in recorded
+            np.testing.assert_array_equal(fit.sample_errors, raw.sample_errors)
+            assert not fit.sample_errors.flags.writeable
     assert li.verify(X, discovery=restored).scope == "full"
 
 
-def test_obsolete_formats_and_mixed_payloads(tmp_path):
+def test_incomplete_evidence_and_mixed_payloads(tmp_path):
     run = li.discover(X, catalog=CATALOG, max_rank=1, replicates=1, max_iter=2, seed=42)
     path = li.save(run, tmp_path / "saved")
     evidence = json.loads((path / "diagnostics.json").read_text())
-    evidence.pop("format", None)
+    del evidence["producer"]["version"]
     old = tmp_path / "old.json"
     old.write_text(json.dumps(evidence))
     with pytest.raises(ValueError):
         li.load_diagnostics(old)
-    _refresh(path, "diagnostics.json", dict(evidence, format=4, seed=0))
+    evidence["producer"]["version"] = li.__version__
+    _refresh(path, "diagnostics.json", dict(evidence, seed=0))
     with pytest.raises(ValueError):
         li.load(path)
     manifest = json.loads((path / "manifest.json").read_text())
-    manifest["format"] = 3
+    manifest["completed"] = False
     (path / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="unsupported"):
         li.load(path)
@@ -168,4 +173,54 @@ def test_standalone_evidence_rejects_impossible_total(tmp_path):
     data["ranks"][0]["replicates"][0]["total_error"] = 1e120
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="initial pass.*rank 1.*replicate 0.*total"):
+        li.load_diagnostics(path)
+
+
+def test_screen_trace_and_summary_agree(tmp_path):
+    result = li.screen([[100]*5], li.Matrix([[1, 2, 3, 11, 55]], rows=["S"], positions=[9, 1, 8, 2, 7]))
+    assert result.proposed[0].position == 7
+    path = li.save(result, tmp_path / "screen")
+    assert li.load(path).components == ("S",)
+    original = (path / "diagnostics.json").read_text()
+    for field in ("summary", "trace", "removal"):
+        evidence = json.loads(original)
+        if field == "summary":
+            evidence["proposed"] = []
+        elif field == "trace":
+            evidence["evidence"][0]["tests"][0]["accepted"] = False
+        else:
+            evidence["removed"] = evidence["proposed"]
+        _refresh(path, "diagnostics.json", evidence)
+        with pytest.raises(ValueError, match="screen"):
+            li.load_diagnostics(path / "diagnostics.json")
+    altered = li.Record(result.diagnostics, proposed=())
+    with pytest.raises(ValueError, match="screen proposals"):
+        li.save(li.Record(result, proposed=(), diagnostics=altered), tmp_path / "bad")
+    with pytest.raises(ValueError, match="components"):
+        li.save(li.Record(result, components=("other",)), tmp_path / "bad")
+
+
+def test_compact_and_detailed_decisions_are_identical(tmp_path):
+    def round_trip(detail):
+        r = li.discover_cohort(X, catalog=CATALOG, max_rank=2, replicates=3, max_iter=2,
+                               detail=detail, seed=46)
+        return li.load(li.save(r, tmp_path / str(detail)))
+    compact, detailed = round_trip(False), round_trip(True)
+    assert compact.proposed == detailed.proposed and compact.removed == detailed.removed
+    assert "fits" not in compact.final and "fits" in detailed.final
+    assert compact.final.rank == detailed.final.rank
+    for a, b in zip(compact.final.ranks, detailed.final.ranks, strict=True):
+        assert a.panel == b.panel and a.retained == b.retained
+        assert a.replicates == b.replicates
+        np.testing.assert_array_equal(a.channel_loss, b.channel_loss)
+    np.testing.assert_array_equal(compact.final.refit.E, detailed.final.refit.E)
+
+
+def test_replicate_cannot_override_detailed_numerical_fields(tmp_path):
+    r = li.discover(X, catalog=CATALOG, max_rank=1, replicates=1, max_iter=2, seed=42, detail=True)
+    path = li.save(r, tmp_path / "details") / "diagnostics.json"
+    evidence = json.loads(path.read_text())
+    evidence["ranks"][0]["replicates"][0]["sample_errors"] = [-1]
+    path.write_text(json.dumps(evidence))
+    with pytest.raises(ValueError, match="replicate fields"):
         li.load_diagnostics(path)

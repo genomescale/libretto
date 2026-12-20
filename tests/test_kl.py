@@ -6,6 +6,7 @@ import pytest
 from scipy.optimize import minimize
 from scipy.special import rel_entr
 
+from libretto import _kl
 from libretto._kl import solve
 
 
@@ -45,6 +46,45 @@ def test_global_fit_agrees_with_all_subsets(penalty):
         assert abs(kl + penalty * np.count_nonzero(w) - exhaustive(C, p, penalty)) <= gap + 1e-10
 
 
+def test_pruning_keeps_the_optimal_two_reference_support():
+    # Every pair costs at least 2λ, attained by the first two columns.
+    # The only feasible singleton costs more. A discount of 1.5λ would
+    # prune the optimal pair despite reporting a gap near 1e-11.
+    C = np.array([[1., 0., .577], [0., 1., .421], [0., 0., .002]])
+    p = np.array([.5, .5, 0.])
+    assert rel_entr(p, C[:, 2]).sum() + .01 > .02
+    w, loss, _, _ = solve(C, p, .01)
+    np.testing.assert_allclose(w, [.5, .5, 0.], atol=1e-10, rtol=0)
+    assert loss + .01 * np.count_nonzero(w) == pytest.approx(.02, abs=1e-12)
+
+
+@pytest.mark.parametrize("gap", [-1e-12, 1e-7, np.inf, np.nan])
+def test_uncertified_fit_is_rejected_even_at_perfect_reconstruction(monkeypatch, gap):
+    p = np.array([.5, .5])
+    monkeypatch.setattr("libretto._kl._search", lambda *args: (p, gap, 1))
+    with pytest.raises(ArithmeticError, match="certify"):
+        solve(np.eye(2), p, .001)
+
+
+def test_visit_count_matches_distinct_projected_supports(monkeypatch):
+    supports = set()
+    project = _kl._project
+
+    def track(profiles, p, allowed, *args):
+        supports.add(allowed.tobytes())
+        return project(profiles, p, allowed, *args)
+
+    monkeypatch.setattr(_kl, "_project", track)
+    rng = np.random.default_rng(91)
+    catalogs = [np.eye(3), np.repeat(np.eye(3), 2, axis=1),
+                rng.dirichlet(np.ones(3), size=6).T]
+    for c in catalogs:
+        for penalty in (0., .001, .3):
+            supports.clear()
+            *_, visits = solve(c, [.2, .3, .5], penalty)
+            assert visits == len(supports)
+
+
 def test_equal_scores_prefer_smaller_support_then_catalog_order():
     C = np.array([[.6, .2, .6], [.3, .3, .3], [.1, .5, .1]])
     p = np.array([.56, .30, .14])
@@ -78,6 +118,35 @@ def test_rare_occupied_channel_retains_sole_covering_reference():
         p = np.array([.6, .4 - rare, rare])
         w, kl, gap, _ = solve(np.eye(3), p, .01)
         assert np.all(w > 0.) and kl <= gap <= 1e-8
+
+
+@pytest.mark.parametrize("tiny", [1e-308, 1e-310, np.nextafter(0., 1.)])
+def test_extreme_positive_catalog_probabilities(tiny):
+    # One occupied channel has mass tiny for every feasible optimum in
+    # cases 1 and 3. In case 2 a different reference fits perfectly.
+    loss = np.log(.5) - .5 * np.log(tiny)
+    for c, p, expected, expected_loss in [
+        ([[tiny, 0.], [1., 1.]], [.5, .5], [1., 0.], loss),
+        ([[1., .5], [tiny, .5]], [.5, .5], [0., 1.], 0.),
+        ([[tiny, tiny], [1., 0.], [0., 1.]], [.5, .3, .2], [.6, .4], loss),
+        ([[tiny, .5, 0.], [1., .5, 1.]], [.5, .5], [0., 1., 0.], 0.),
+    ]:
+        original = np.asfortranarray(c)
+        w, kl, gap, _ = solve(original, p, .001)
+        np.testing.assert_array_equal(original, c)
+        np.testing.assert_allclose(w, expected, atol=1e-10, rtol=0)
+        assert kl == pytest.approx(expected_loss, abs=1e-11)
+        assert 0 <= gap <= 1e-8
+
+
+def test_subnormal_mixture_can_be_smaller_than_the_minimum_float():
+    tiny = np.nextafter(0., 1.)
+    # Both references are needed. The mixture has mass 0.25*tiny at
+    # channel zero, below the representable range, but KL remains finite.
+    w, loss, gap, _ = solve([[tiny, 0.], [1., 0.], [0., 1.]], [.125, .125, .75], .001)
+    np.testing.assert_allclose(w, [.25, .75], atol=1e-10, rtol=0)
+    assert loss == pytest.approx(.25 * np.log(.5) - .125 * np.log(tiny), abs=1e-11)
+    assert 0 <= gap <= 1e-8
 
 
 def test_catalog_and_channel_dimensions_are_not_capped_at_benchmark_sizes():

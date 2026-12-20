@@ -15,7 +15,10 @@ Columns are specimens, discovered components or references, respectively.
 Exposure matrices have components or references as rows and specimens as
 columns. There is no implicit transpose. A single target still occupies one
 column. Ordinary tables need no sidecars. Use a `.gz` or `.bgz` extension
-for gzip compression. For example, these counts have three specimens.
+for gzip compression. The underlying `.csv` or `.tsv` suffix selects the
+delimiter. For other suffixes such as `.txt`, the header and first data
+record must identify a single consistent delimiter. Quoted labels may
+span lines. For example, these counts have three specimens.
 
 ```tsv
 channel	S1	S2	S3
@@ -32,9 +35,9 @@ b	0.2	0.7
 ```
 
 For a refit, `--counts` reads all specimens unless you select one with
-`--sample-id`. A pipeline count export with one specimen and two columns
-named `SAMPLE_CI_Low` and `SAMPLE_CI_High` contributes only its observed
-counts. Use `--mutation-table FILE --sample-id SAMPLE` to count SBS96
+`--sample-id`. Every data column represents observed counts, even if its
+name ends in `_CI_Low` or `_CI_High`. The pipeline stores interval bounds
+in the reconstruction table. Use `--mutation-table FILE --sample-id SAMPLE` to count SBS96
 directly from a converted GRITIC TSV. Supply `Ref`, `Alt` and pyrimidine-oriented
 `Context` such as `ACA>T`. A `Sample_ID` column, when present, must agree.
 The CLI checks alleles on either strand, warns and skips ambiguous flanks,
@@ -68,6 +71,12 @@ reject a nonzero entry that underflows to zero. Input errors identify the
 file and one-based line and column, including the leading label column.
 Count columns with integral entries have exact integer burdens. Other
 occasional totals use accurate floating-point summation.
+
+Preserve both axes when passing a labeled table to Python. For a DataFrame
+use `li.Matrix(df.to_numpy(), rows=df.index, cols=df.columns)`. Align the
+catalog and observations in the same channel order first. Passing the
+table directly risks losing identifiers and is rejected. Use `df.to_numpy()`
+alone only when you intend a positional comparison.
 
 The Python matrix constructor accepts dense real data and SciPy sparse
 matrices or arrays reporting canonical indices, including CSR, CSC, BSR and
@@ -145,11 +154,14 @@ channel, and prediction requires at least two channels. The standalone
 `match` and `refit` commands accept their settings directly on the command
 line.
 
-## Result directory and format 4
+## Result directory
 
-Libretto writes format 4. Older bundles are incompatible. To repeat a
-discovery, supply the original count table and a reference catalog.
-Check which settings still apply with `libretto defaults`.
+The installed package supplies `diagnostics.producer.version`. The result
+has no independent version number. `diagnostics.methods` identifies what ran.
+Discovery pools rank one, fits Cornet at higher ranks, projects exposures
+by NNLS, matches and refits by sparse KL, and uses multiplicative updates
+for channel prediction. Cohorts also record Gini screening. Isolated
+operations report just their own methods.
 
 Libretto checks `--output-dir` before reading inputs or running an analysis.
 An existing file, directory or symbolic link, including a dangling link,
@@ -164,11 +176,18 @@ and rename can be replaced.
 
 | File | Purpose |
 | --- | --- |
-| `manifest.json` | Package, format, operation, completion flag and SHA-256 file checksums |
+| `manifest.json` | Package, operation, completion flag and SHA-256 file checksums |
 | `result.json` | Additional numerical result fields, array references and a digest binding the data to the diagnostics |
 | `arrays.npz` | NumPy arrays, read with pickling disabled |
-| `diagnostics.json` | Authoritative decision evidence, small numerical fields, provenance, producer package and format |
+| `diagnostics.json` | Decision evidence, small numerical fields, method names and software provenance |
 | TSV and JSON summaries | Selected estimates, axes, panel choices or proposals, depending on operation |
+
+For each replicate, `screen_error` is the initial winner's total before
+restarts. `total_error` describes the final winner on the original counts.
+`internal_error` describes its prepared data fit. Rank-level specimen errors
+stay in the diagnostics. `--retain-fits` (`detail=True`) also stores each
+winner's `sample_errors` and `internal_sample_errors` in `arrays.npz`. Read
+them through `rank.fits[i]`. Standalone fits retain their specimen errors.
 
 ### Result tables
 
@@ -210,7 +229,11 @@ channel system. Refitting writes named exposures and fractions. The
 For one specimen with a scheduler-safe ID matching
 `[A-Za-z0-9_][A-Za-z0-9_.-]*` (up to 206 characters, excluding reserved device stems and trailing dots), `refit` prefixes
 tables with the sample ID and writes the following additional products.
-Other valid matrix labels are preserved in the matrix outputs.
+Native matrices preserve typed labels. In plain specimen tables all labels
+must remain unique as text on their axis. Reference names or a specimen ID
+that collide with the fixed `Mutation_Type` header cause export to fail
+before publication. The same applies to the integer `1` and text `"1"` when
+both appear on the same plain axis.
 
 | File | Contents |
 | --- | --- |
@@ -226,7 +249,7 @@ uncertainty. Zero-burden inputs have all-zero exposures and no cosine
 similarity. SIGTIC requires at least one positive exposure.
 
 CLI commands also write `libretto_diagnostics.json` with the same ID prefix,
-when supplied. This run report lists inputs, settings, warnings, analysis
+when supplied. This run report lists inputs, settings, methods, warnings, analysis
 products and elapsed seconds. `--no-diagnostics` omits the report. The
 native `diagnostics.json` contains the scientific evidence required by
 `load` and is always part of the bundle.
@@ -244,17 +267,15 @@ history from the recorded evidence. Standalone evidence still requires the speci
 Publication and loading check the fields available at each stage, including
 numerical roles, axes and settings. They cannot recover missing observations
 or prove that a consistent rewritten history is genuine. Incompatible files
-and contradictory solver conventions fail. Older records with different
-solver descriptions may need regeneration even within format 4. During
-discovery verification, compatible changes to the producer version, Python,
-platform or libraries can trigger a reproducibility warning.
+and contradictory method records fail. Discovery verification can warn
+when the package, Python, platform or numerical library versions differ.
 
-To regenerate a previous-format analysis, keep the old directory intact.
-Start in a new directory with the original matrices and metadata, effective
-settings, root seed and any supplied draws. Repeat discovery, matching and
-refitting as applicable. Compare membership, selected ranks, panel choices,
-profile mixtures and named exposures before reusing scientific conclusions.
-The corrected numerical decisions can change these results.
+Within one pass, identical panels must have identical per-specimen channel
+losses. Screen proposals must agree with the recorded component traces.
+Standalone screening proposes removals and always retains all specimens.
+Checking X, W and H establishes the identity of the supplied matrices.
+Independent validation of named assignments requires the original catalog
+and observations. Routine loading does not repeat the sparse KL search.
 
 Seeds, burdens, positions and integer labels are decimal integers. Use a JSON
 reader with exact integer support, especially above 2⁵³. Binary64 values in

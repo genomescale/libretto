@@ -3,7 +3,9 @@ from itertools import permutations
 import math
 
 import numpy as np
+from scipy.spatial.distance import squareform
 
+from libretto import selection
 from libretto.selection import _silhouettes, distances, group_profiles, restart_medoids
 
 
@@ -76,6 +78,45 @@ def test_ward_membership_threshold_and_restart_order():
     assert restart_medoids(_bank(4, 36), limit=0) == ()
     assert restart_medoids(_bank(1)) == (0,)
     assert restart_medoids(_bank(30)) == (0,)
+    # All five modes are distinct, large and internally identical.
+    assert len(restart_medoids(_bank(4, 4, 4, 4, 4))) == 4
+
+
+def test_ward_silhouette_weights_fits_equally():
+    profiles = _bank(9, 1)
+    profiles[7, :, 1] = [0., .8, .2]
+    # The singleton has score zero and the nine-member group just below
+    # one. Equal weighting by group would miss the 0.5 cutoff.
+    assert restart_medoids(profiles) == (0, 9)
+
+
+def test_ward_receives_euclidean_distances_but_silhouettes_use_original_costs(monkeypatch):
+    a, b = np.array([1., -1., 0., 0.]), np.array([0., 0., 1., -1.])
+    profiles = np.stack([np.column_stack((2+d, 2-d)) / 8 for d in (a, a+b, b, b-a)])
+    costs = selection._fit_distances(distances(np.concatenate(profiles, axis=1)), 2)
+    center = np.eye(4) - .25
+
+    def min_eigenvalue(squared):
+        return np.linalg.eigvalsh(-.5 * center @ squared @ center)[0]
+
+    assert min_eigenvalue(costs) < -.02
+    ward = selection.ward
+    observed = []
+
+    def checked_ward(d):
+        assert min_eigenvalue(squareform(d)**2) >= -32 * np.finfo(float).eps
+        observed.append("ward")
+        return ward(d)
+
+    def checked_silhouettes(d, groups):
+        np.testing.assert_array_equal(d, costs)
+        observed.append("silhouettes")
+        return _silhouettes(d, groups)
+
+    monkeypatch.setattr(selection, "ward", checked_ward)
+    monkeypatch.setattr(selection, "_silhouettes", checked_silhouettes)
+    restart_medoids(profiles)
+    assert set(observed) == {"ward", "silhouettes"}
 
 
 def test_silhouette_uses_only_members_of_eligible_groups():

@@ -1,5 +1,7 @@
 """Check standalone matrices, pipeline count exports, and GRITIC mutation tables."""
+import csv
 import gzip
+import io
 import json
 
 import numpy as np
@@ -31,6 +33,45 @@ def test_standalone_tables_need_no_sidecars(tmp_path):
     np.testing.assert_array_equal(selected.values, [[0], [10]])
 
 
+@pytest.mark.parametrize("suffix, sep", [
+    (".csv", ","), (".CSV.gz", ","), (".csv.bgz", ","),
+    (".tsv", "\t"), (".TSV.gz", "\t"), (".tsv.bgz", "\t"),
+    (".txt", "\t"), (".txt.gz", "\t"), (".dat", ","), ("", "\t"),
+])
+def test_quoted_matrix_records(tmp_path, suffix, sep):
+    path = tmp_path / ("matrix" + suffix)
+    rows = ("row\r1", "row\n2", 'row\t",3')
+    cols = ("A\tB", 'C,"D"', "001")
+    values = [[2**53, 1, 2], [3, 4, 5], [.125, np.nextafter(.15, 1.), 8]]
+    text = io.StringIO(newline="")
+    writer = csv.writer(text, delimiter=sep)
+    writer.writerow(["I\nD" if sep == "\t" else "ID", *cols])
+    for name, row in zip(rows, values, strict=True):
+        writer.writerow([name, *row])
+    raw = text.getvalue().encode("utf-8-sig")
+    path.write_bytes(gzip.compress(raw) if path.suffix in (".gz", ".bgz") else raw)
+    x = read_matrix(path, numeric="counts")
+    assert x.rows == rows and x.cols == cols
+    np.testing.assert_array_equal(x.values, values)
+
+
+def test_unknown_matrix_delimiter_must_be_unambiguous(tmp_path):
+    path = tmp_path / "matrix.txt"
+    path.write_text("Type\tA,1\na\t2\n")
+    assert read_matrix(path).cols == ("A,1",)
+    path.write_text("Type\tA,1\na\t2,3\n")
+    with pytest.raises(ValueError, match="delimiter"):
+        read_matrix(path)
+
+
+@pytest.mark.parametrize("name, text", [("x.csv", "id\tS\na\t2\n"), ("x.tsv", "id,S\na,2\n")])
+def test_matrix_suffix_selects_delimiter(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text)
+    with pytest.raises(ValueError, match="label column"):
+        read_matrix(path)
+
+
 def test_typed_catalog_axes_and_specimen_positions(tmp_path):
     counts = tmp_path / "counts.tsv"
     counts.write_text("Type\t1\t1\na\t1\t2\nb\t3\t4\n")
@@ -49,20 +90,17 @@ def test_typed_catalog_axes_and_specimen_positions(tmp_path):
                       Matrix([[0], [1]], x.rows, channel_system="b"))
 
 
-def test_sbs96_count_export_excludes_confidence_intervals(tmp_path):
+def test_every_count_column_is_a_specimen(tmp_path):
     counts = tmp_path / "A_SBS96_counts.tsv"
     counts.write_text("Mutation_Type\tA\tA_CI_Low\tA_CI_High\n" +
                       "".join(f"{row}\t{i}\t0\t100\n" for i, row in enumerate(SBS96_CHANNELS)))
     x = load_counts(counts, None, None)
-    assert x.channel_system == "SBS96" and x.cols == ("A",)
+    assert x.channel_system == "SBS96" and x.cols == ("A", "A_CI_Low", "A_CI_High")
     np.testing.assert_array_equal(x.values[:, 0], np.arange(96))
-    assert fingerprint(x) == fingerprint(load_counts(counts, None, "A"))
-    with pytest.raises(ValueError, match="confidence bound"):
-        load_counts(counts, None, "A_CI_High")
-    counts.write_text("Mutation_Type\tA\tB\tA_CI_Low\tA_CI_High\na\t5\t8\t2\t9\n")
-    with pytest.raises(ValueError, match="--sample-id"):
-        load_counts(counts, None, None)
-    assert load_counts(counts, None, "B").values.item() == 8
+    for i, sid in enumerate(x.cols):
+        single = load_counts(counts, None, sid)
+        assert single.channel_system == "SBS96" and single.cols == (sid,)
+        np.testing.assert_array_equal(single.values[:, 0], x.values[:, i])
 
 
 def test_mutation_table_and_standalone_catalog_agree_on_sbs96(tmp_path):
