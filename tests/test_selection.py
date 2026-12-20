@@ -1,16 +1,16 @@
-"""Rank-level evidence and decisions from Cornetto §§5–7 and 10–11."""
+"""Rank-level evidence and decisions from Libretto §§5–7 and 10–11."""
 
 from itertools import permutations
 
 import numpy as np
 import pytest
 
-from cornetto.optimizer import run_fit
-from cornetto.selection import (
+from libretto.optimizer import run_fit
+from libretto.selection import (
     _cut, _hierarchy, assignment, compare, consistency, distances, group_profiles, retain,
     select_rank, summarize_rank,
 )
-from cornetto.settings import defaults
+from libretto.settings import defaults
 
 
 def options(**kw):

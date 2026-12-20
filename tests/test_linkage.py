@@ -5,8 +5,8 @@ from itertools import combinations, product
 import numpy as np
 import pytest
 
-import cornetto as co
-from cornetto import selection
+import libretto as li
+from libretto import selection
 
 
 def _direct(distance):
@@ -82,7 +82,7 @@ def test_linkage_changes_rank_with_default_cosine(monkeypatch):
         A = P[:, 2*i:2*i+2]
         Y = np.rint(4 * A.sum(axis=1))[:, None].repeat(2, axis=1).astype(int)
         fits[2, i] = dict(P=A, bootstrap=Y, U=np.zeros((2, 2)), V=np.zeros((2, 2)))
-    result = co.discover(np.full((2, 2), 4), seed=0, max_rank=2, replicates=10, max_iter=1,
+    result = li.discover(np.full((2, 2), 4), seed=0, max_rank=2, replicates=10, max_iter=1,
                          filter=None, burden_multiplier=None, detail=True, draws=dict(fits=fits))
     assert checked == [(20, 20)] * 52  # consensus, observed dispersion, 50 references
     two = result.ranks[1]

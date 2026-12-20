@@ -1,6 +1,7 @@
 """One source of discovery semantics for automatic and fixed-rank experiments."""
 from __future__ import annotations
 
+import logging
 import secrets
 from collections import deque
 from collections.abc import Iterable, Mapping
@@ -11,19 +12,21 @@ import numpy as np
 from numpy.typing import ArrayLike
 from threadpoolctl import threadpool_limits
 
-from intermezzo.data import Matrix, Record, burdens, fingerprint, matrix, validate_seed
-from intermezzo.numerics import SOLVER
-
+from .data import Matrix, Record, burdens, fingerprint, matrix, validate_seed
+from .numerics import SOLVER
 from . import provenance
-from .optimizer import run_fit, sampling_columns
+from .catalog import match, refit, validate_catalog
+from ._prediction import scorer
+from .optimizer import EPS, errors, prepare, project, run_fit, sampling_columns
 from .screening import _removals, _screen, survivor_offsets
-from .selection import select_rank, summarize_rank
+from .selection import restart_medoids, retain, select_rank, summarize_rank
 from .settings import (CONVENTIONS, bootstrap_trials, defaults, draw_declarations, positive_int,
                        rank_grid, recorded_settings, validate_settings)
 
 _NO_DRAWS = Record()
 _REPLICATE_FIELDS = ("replicate", "internal_error", "total_error", "sample_errors",
-                     "iterations", "converged", "warnings")
+                     "iterations", "converged", "warnings", "screen_error", "start_objectives",
+                     "restart_objectives", "restart_from")
 
 
 def _stream(seed, *key):
@@ -166,19 +169,74 @@ def _reference_curves(pool, workers, following, curve, populations, names):
         yield queued.popleft().result()
 
 
+def _pooled(x, y, r):
+    """The single de novo component is determined by the pooled counts."""
+    z = np.maximum(y, EPS)
+    totals = z.sum(axis=1)
+    p = np.maximum(totals / totals.sum(), EPS)[:, None]
+    w = p / p.sum()
+    a = z.sum(axis=0, keepdims=True)
+    samples, loss = errors(y, p @ a)
+    return dict(project(x, w), rank=1, replicate=r, P=p, A=a, iterations=0, converged=True,
+                internal_error=loss, internal_sample_errors=samples)
+
+
 def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, supplied):
     columns = sampling_columns(x.values, observed_burdens) if s.bootstrap else None
 
+    def prepared(k, r):
+        rng = _stream(controls.seed, 0, k, r)
+        draws = supplied.get("fits", {}).get((k, r), {})
+        y = prepare(x.values, s, rng, observed_burdens=observed_burdens, trials=trials,
+                    draws=draws, columns=columns)
+        return y, rng, {key: v for key, v in draws.items() if key != "bootstrap"}
+
     def replicate(k, r):
-        draws = supplied.get("fits", {}).get((k, r))
         try:
-            fit = run_fit(x.values, k, r, s, _stream(controls.seed, 0, k, r),
-                          observed_burdens=observed_burdens, trials=trials, draws=draws, columns=columns)
+            y, rng, draws = prepared(k, r)
+            scores = []
+            if k == 1:
+                fit = _pooled(x.values, y, r)
+            else:
+                for start in range(s.starts):
+                    stream = rng if start == 0 else _stream(controls.seed, 2, k, r, start)
+                    trial = run_fit(x.values, k, r, s, stream, prepared=y,
+                                    draws=draws if start == 0 else None)
+                    value = trial["last_checked_objective"]
+                    if not scores or value > fit["last_checked_objective"]:
+                        fit = trial
+                    scores.append(value)
+            fit.update(screen_error=fit["total_error"], start_objectives=tuple(scores),
+                       restart_objectives=(), restart_from=None)
             if detail:
                 return fit
-            return {key: fit[key] for key in ("W", *_REPLICATE_FIELDS)}
+            keep = ("W", "U", "V") if k > 1 and s.max_medoids else ("W",)
+            return {key: fit[key] for key in (*keep, *_REPLICATE_FIELDS)}
         except (ValueError, ArithmeticError, RuntimeError) as e:
             raise type(e)(f"{pass_name} rank {k} replicate {r}: {e}") from e
+
+    def restart(k, r):
+        # Redraw one deterministic bootstrap rather than keeping R cohort
+        # matrices in memory. The frozen sources never depend on a restart.
+        try:
+            y, rng, _ = prepared(k, r)
+            original = fits[r]
+            winner, value = original, max(original["start_objectives"])
+            scores, source = [], None
+            for medoid, draws in centers:
+                trial = run_fit(x.values, k, r, s, rng, prepared=y, draws=draws)
+                score = trial["last_checked_objective"]
+                scores.append(score)
+                if score > value:
+                    winner, value, source = trial, score, medoid
+            winner.update(screen_error=original["screen_error"],
+                          start_objectives=original["start_objectives"],
+                          restart_objectives=tuple(scores), restart_from=source)
+            if detail:
+                return winner
+            return {key: winner[key] for key in ("W", *_REPLICATE_FIELDS)}
+        except (ValueError, ArithmeticError, RuntimeError) as e:
+            raise type(e)(f"{pass_name} rank {k} replicate {r} restart: {e}") from e
 
     workers = min(controls.workers, len(grid) * s.replicates)
     pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
@@ -194,6 +252,7 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
         gap_rng = _stream(controls.seed, 1)
         ranks = []
         for k in grid:
+            logging.getLogger(__name__).info("%s pass, fitting rank %d of %d", pass_name, k, grid[-1])
             if pool:
                 # Queue at most one rank ahead. Consume failures in rank and
                 # replicate order even when a later fit finishes first.
@@ -202,8 +261,30 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
                 del current
             else:
                 fits = [replicate(k, r) for r in range(s.replicates)]
-            ranks.append(_rank(x, k, fits, s, gap_rng, pass_name, len(grid) > 1,
-                               grid[-1], detail, supplied, reference_map if pool else map))
+            screened = retain(fits, s)
+            kept = screened[0]
+            medoids = ()
+            if k > 1 and s.max_medoids:
+                selected = restart_medoids(np.stack([fits[r]["W"] for r in kept]), s.max_medoids)
+                medoids = tuple(kept[i] for i in selected)
+                centers = [(m, dict(P=fits[m]["W"], U=fits[m]["U"], V=fits[m]["V"]))
+                           for m in medoids]
+                if pool:
+                    jobs = [pool.submit(restart, k, r) for r in kept]
+                    for r, job in zip(kept, jobs, strict=True):
+                        fits[r] = job.result()
+                    del jobs
+                else:
+                    for r in kept:
+                        fits[r] = restart(k, r)
+                del centers
+            rank = _rank(x, k, fits, s, gap_rng, pass_name, len(grid) > 1,
+                         grid[-1], detail, supplied, reference_map if pool else map, screened)
+            logging.getLogger(__name__).debug(
+                "Rank %d retained %d of %d replicates, %d restart medoids",
+                k, len(kept), len(fits), len(medoids))
+            rank["restart_medoids"] = medoids
+            ranks.append(rank)
             del fits
         return ranks
     finally:
@@ -211,11 +292,11 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
             pool.shutdown(cancel_futures=True)
 
 
-def _rank(x, k, fits, s, gap_rng, pass_name, search, upper, detail, supplied, reference_map):
+def _rank(x, k, fits, s, gap_rng, pass_name, search, upper, detail, supplied, reference_map, screened):
     refs = supplied.get("references", {}).get(k)
     try:
         result = summarize_rank(x.values, k, fits, s, gap_rng, upper, search=search, references=refs,
-                                reference_map=reference_map)
+                                reference_map=reference_map, screened=screened)
     except (ValueError, ArithmeticError, RuntimeError) as e:
         raise type(e)(f"{pass_name} rank {k}: {e}") from e
     retained = result["retained"]
@@ -237,7 +318,7 @@ def _rank(x, k, fits, s, gap_rng, pass_name, search, upper, detail, supplied, re
     return result
 
 
-def _pass(x, s, controls, pass_name, detail, supplied, history, *, screening=False):
+def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, screening=False):
     observed_burdens, trials, warnings = _prepare(x, s, screening)
     positions = x.positions or range_tuple(x.shape[1])
     grid = rank_grid(s, x.shape[1], x.shape[0])
@@ -245,9 +326,31 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, *, screening=Fal
     declarations = _supplied(supplied, s, upper, pass_name)
     with threadpool_limits(limits=1, user_api="blas"):
         ranks = _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, supplied)
-    decision = select_rank(ranks, s, x.shape[1])
-    k = decision["selected_rank"]
-    chosen = ranks[k-s.min_rank]
+        named = {}
+        if catalog is not None:
+            logging.getLogger(__name__).info("Matching profiles and scoring held-out channels")
+            predict = scorer(x, catalog, s.channel_seed)
+            matches = {}
+            for row in ranks:
+                rank = row["rank"]
+                profiles = Matrix(row["W"], x.rows if x.row_named else None,
+                                  channel_system=x.channel_system)
+                try:
+                    matched = match(profiles, catalog, penalty=s.match_penalty,
+                                    cleanup=s.match_cleanup)
+                    row.update(panel=matched.panel, channel_loss=predict(matched.panel))
+                except (ArithmeticError, ValueError) as e:
+                    raise type(e)(f"{pass_name} rank {rank}: {e}") from e
+                row["warnings"].extend(f"{pass_name} rank {rank}: {w}" for w in matched.warnings)
+                matches[rank] = matched
+        decision = select_rank(ranks, s, x.shape[1])
+        k = decision["selected_rank"]
+        chosen = ranks[k-s.min_rank]
+        logging.getLogger(__name__).info("Selected rank %d for the %s pass", k, pass_name)
+        if catalog is not None:
+            fitted = refit(x, catalog, panel=matches[k].panel, penalty=s.refit_penalty)
+            warnings.extend(fitted.warnings)
+            named = dict(match=matches[k], refit=fitted)
     for result in ranks:
         if ("fits" in result) != detail or detail and len(result["fits"]) != s.replicates:
             raise ArithmeticError(f"{pass_name} rank {result['rank']}: inconsistent replicate detail")
@@ -273,11 +376,12 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, *, screening=Fal
                          X_id=history["initial_id"] if pass_name == "initial" else fingerprint(x),
                          W_id=fingerprint(wm), H_id=fingerprint(hm),
                          settings=recorded_settings(s, pass_name), ranks=evidence, selection=decision,
-                         supplied=declarations, warnings=warnings)
+                         supplied=declarations, warnings=warnings,
+                         **{key: value.diagnostics for key, value in named.items()})
     return Record(rank_records[k-s.min_rank], operation="discover", ranks=rank_records,
                   channels=x.rows, specimens=x.cols, seed=controls.seed, positions=positions,
                   pass_name=pass_name, selection=decision, warnings=warnings, diagnostics=diagnostics,
-                  settings=diagnostics.settings)
+                  settings=diagnostics.settings, **named)
 
 
 def _history(x):
@@ -286,26 +390,45 @@ def _history(x):
                 has_cleaned=False, initial_id=fingerprint(x))
 
 
-def discover(X: Matrix | ArrayLike, *, seed: int | None = None, workers: int = 1,
-             detail: bool = False, draws: Mapping = _NO_DRAWS, **settings) -> Record:
-    """Discover a consensus. Equal min_rank and max_rank give fixed rank."""
+def _request(X, catalog, settings):
     x = matrix(X)
-    requested = validate_settings(dict(defaults(), **settings), x.shape[1], x.shape[0])
-    return _pass(x, requested, _controls(seed, workers, detail), "initial", detail, draws, _history(x))
+    if catalog is not None:
+        catalog = matrix(catalog)
+        settings["match_cleanup"] = validate_catalog(x, catalog, settings.get("match_cleanup"))
+        # The fitter floors every profile channel, including unobserved ones.
+        # An all-zero catalog row would make forward KL infinite at every rank.
+        missing = np.flatnonzero(~catalog.values.any(axis=1))
+        if missing.size:
+            examples = ", ".join(str(catalog.rows[i]) for i in missing[:5])
+            raise ValueError(f"infeasible discovery catalog: {len(missing)} channels without support "
+                             f"({examples}). Discovery requires coverage of every channel.")
+    requested = validate_settings(dict(defaults(catalog=catalog is not None), **settings), x.shape[1], x.shape[0])
+    if (requested.selection == "channel_minimum") != (catalog is not None):
+        raise ValueError("channel_minimum requires a catalog and is the selector for catalog discovery")
+    return x, catalog, requested
 
 
-def discover_cohort(X: Matrix | ArrayLike, *, seed: int | None = None, workers: int = 1,
+def discover(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike | None = None,
+             seed: int | None = None, workers: int = 1,
+             detail: bool = False, draws: Mapping = _NO_DRAWS, **settings) -> Record:
+    """With a catalog, select by full-consensus channel minimum and refit the winning panel."""
+    x, catalog, requested = _request(X, catalog, settings)
+    return _pass(x, requested, _controls(seed, workers, detail), "initial", detail, draws,
+                 _history(x), catalog)
+
+
+def discover_cohort(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike | None = None,
+                    seed: int | None = None, workers: int = 1,
                     detail: bool = False, draws: Mapping = _NO_DRAWS, **settings) -> Record:
     """Discover, screen once, and rediscover on the surviving population if possible."""
-    x = matrix(X)
-    requested = validate_settings(dict(defaults(), **settings), x.shape[1], x.shape[0])
+    x, catalog, requested = _request(X, catalog, settings)
     controls = _controls(seed, workers, detail)
     _draw_map(draws, "cohort draws", {"initial", "cleaned"})
     if "cleaned" in draws:
         # The actual cleaned grid may shrink once the screen has run.
         _supplied(draws["cleaned"], requested, min(x.shape[1], requested.max_rank), "cleaned")
     history = _history(x)
-    initial = _pass(x, requested, controls, "initial", detail, draws.get("initial", {}), history,
+    initial = _pass(x, requested, controls, "initial", detail, draws.get("initial", {}), history, catalog,
                     screening=True)
     d = initial.diagnostics
     screening = _screen(initial.H, d.components, d.burdens, d.specimens, d.positions,
@@ -324,7 +447,7 @@ def discover_cohort(X: Matrix | ArrayLike, *, seed: int | None = None, workers: 
                      channel_system=x.channel_system)
         try:
             cleaned = _pass(sub, requested, controls, "cleaned", detail,
-                            draws.get("cleaned", {}), history)
+                            draws.get("cleaned", {}), history, catalog)
         except (ValueError, ArithmeticError, RuntimeError) as e:
             raise type(e)(f"cleaned discovery failed: {e}") from e
     elif "cleaned" in draws:

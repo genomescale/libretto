@@ -1,13 +1,13 @@
-"""Fixed-draw and boundary cases from Cornetto §§1–5, 8–11."""
+"""Fixed-draw and boundary cases from Libretto §§1–5, 8–11."""
 
 import numpy as np
 import pytest
 
-from cornetto.optimizer import (
+from libretto.optimizer import (
     EPS, _adjust, _allocate, _direction, _loss, _row_work, _rows, _update_profiles,
     errors, initialize_profiles, prepare, project, run_fit, sampling_columns,
 )
-from cornetto.settings import defaults
+from libretto.settings import defaults
 
 
 def settings(**options):
@@ -274,7 +274,7 @@ def test_exact_zero_and_tiny_nnls_support():
 
 
 def test_row_norms_at_stopping_boundary():
-    from cornetto.optimizer import _maxabs, _sumabs
+    from libretto.optimizer import _maxabs, _sumabs
 
     delta = 4e-5
     for v in (np.nextafter(delta, 0), delta, np.nextafter(delta, np.inf)):

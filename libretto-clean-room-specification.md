@@ -1,10 +1,12 @@
-# Cornetto — de novo mutational signature discovery
+# Libretto — de novo discovery and catalog exposures
 
 **Mathematical and functional specification for independent implementation**
 
-17 December 2026 · [Cohort screening](#9-cohort-discovery) · [Diagnostics](#diagnostic-outputs) · [Two-pass example](#a-complete-two-pass-experiment)
+[Catalog workflow](#sparse-kl-matching-and-refitting) · [Cohort screening](#9-cohort-discovery) · [Diagnostics](#diagnostic-outputs) · [Two-pass example](#a-complete-two-pass-experiment)
 
-A mutation spectrum records how often different types of mutation appear in one specimen. De novo discovery estimates the probability profiles of recurring mutational processes from many such spectra, together with the contribution of each process to each specimen. Cornetto uses the Cornet model to learn which processes tend to occur together. It fits multiple solutions at each candidate number of signatures, combines the retained profiles and selects one consensus.
+A mutation spectrum records how often different types of mutation appear in one specimen. De novo discovery estimates the probability profiles of recurring mutational processes from many such spectra, together with the contribution of each process to each specimen.
+
+Libretto includes an independent, from-scratch reimplementation of the [Cornet fitting algorithm](#scientific-context) to learn which processes tend to occur together. Its new catalog workflow uses medoid restarts and one-to-one profile alignment to obtain a consensus at each candidate rank. It matches each consensus to the catalog by sparse KL, selects the rank by channel prediction and refits named signatures on each specimen.
 
 Sections 1–8 describe a single discovery experiment. Fixing the number of signatures gives an experiment at one rank with the same replicate fitting, filtering and consensus procedure. [Section 9](#9-cohort-discovery) describes optional cohort screening and a second experiment restricted to the surviving samples.
 
@@ -22,7 +24,7 @@ The equations and decision rules define the scientific method. Independent imple
 
 ## 1. Inputs and settings
 
-The input $X$ is an $F\times N$ matrix of mutation counts. Each row represents a channel, such as a substitution in a particular sequence context. Each column represents a sample. The matrix retains its two axes even for a single sample. The number of channels is unrestricted.
+The input $X$ is an $F\times N$ matrix of mutation counts. Each row represents a channel, such as a substitution in a particular sequence context. Each column represents a sample. The matrix retains its two axes even for a single sample. Discovery with a catalog requires at least two channels for prediction. Without a catalog, one channel suffices.
 
 A valid matrix has $F,N\geq1$, finite nonnegative entries and at least one positive entry. Fractional counts are admissible. Zero records an observed channel with no mutations. Missing or masked observations invalidate the input and are detected before any conversion can expose a hidden value or replace it with zero. A matrix with support for masking but no masked entries remains admissible.
 
@@ -36,12 +38,14 @@ Channel and specimen identifiers are unique within their respective axes. Explic
 
 An experiment resolves the settings below once. Both single-pass and cohort discovery make their scientific defaults available and report the [effective settings](#effective-discovery-settings), including disabled options. A switch has two states and cannot substitute for a numeric setting. The number of workers is a positive integer, one by default. The same [seed rules](#reproducible-experiments) apply to a single fit and to either form of discovery.
 
-A candidate rank $K$ is a proposed number of signatures. The experiment fits $R$ independent replicates at each rank. Variation across replicates provides evidence about the stability of the profiles.
+A candidate rank $K$ is a proposed number of signatures. The experiment prepares $R$ independent draws at each rank. Restart sources may be shared across draws at the same rank. Variation across replicates provides evidence about the stability of the profiles.
 
 | Setting | Default | Allowed choices |
 |---|---|---|
 | First and last candidate ranks | 1 and 20 | Positive integers. The upper bound is capped at $N$. The grid includes every integer between the effective bounds, including both endpoints. An empty grid is invalid. |
-| Replicates $R$ per rank | 20 | Positive integer |
+| Replicates $R$ per rank | 160 | Positive integer |
+| Starts per replicate at $K>1$ | 4 | Positive integer |
+| Maximum restart medoids | 4 | Nonnegative integer. Zero disables restarts. |
 | Bootstrap counts | Yes | On or off |
 | Normalize sample totals to one | No | On or off |
 | Mean burden multiplier $c$ | 10 | Positive finite real number, or disable rescaling |
@@ -53,8 +57,11 @@ A candidate rank $K$ is a proposed number of signatures. The experiment fits $R$
 | Objective check interval | 10 | Positive integer |
 | Relative change tolerance | $10^{-8}$ | Finite nonnegative number |
 | Replicate filter | Median absolute deviation | Three criteria with separate thresholds, or no filtering |
-| Consensus | Average-linkage hierarchy | Hierarchical grouping or either of two alignment methods |
-| Rank selection | Consistency | Consistency or one of four adjacent-rank rules |
+| Consensus | Medoid with a catalog, average linkage otherwise | Align to the overall medoid, align to the first fit, use the minimum spanning tree or group by average linkage |
+| Rank selection | Channel minimum with a catalog, consistency otherwise | A catalog requires channel minimum. Without one, choose consistency or one of four adjacent-rank rules. |
+| Channel split seed | 0 | Unsigned 64-bit integer, independent of discovery seed |
+| Matching and refit penalties | 0.01 and 0.001 | Positive finite real numbers |
+| Matching cleanup | Enabled for SBS96 | Automatic, off or explicitly on for SBS96 |
 
 The filter, stability and significance thresholds are defined in Sections 5–7. Defaults are specific to the chosen criterion. Numerical safeguards in Sections 2–4 are fixed parts of the method.
 
@@ -64,13 +71,13 @@ The selected initialization must admit every rank on the effective grid. For exa
 
 ### Reproducible experiments
 
-Every seed supplied, generated or recorded by Cornetto is an unsigned 64-bit integer in $[0,2^{64}-1]$. The full value enters the calculation, including when another experiment supplies the root seed. Zero is valid. Booleans, floating-point values and out-of-range integers are invalid. Validation precedes any conversion that might truncate or wrap a value.
+Every seed supplied, generated or recorded by Libretto is an unsigned 64-bit integer in $[0,2^{64}-1]$. The full value enters the calculation, including when another experiment supplies the root seed. Zero is valid. Booleans, floating-point values and out-of-range integers are invalid. Validation precedes any conversion that might truncate or wrap a value.
 
 In the absence of a supplied seed, the experiment draws one root seed uniformly from this range. The exact integer is retained for replay in either case. Both passes of a cohort experiment share it.
 
 The root seed determines a distinct stream for each pair of rank and replicate index and a separate stream for the random reference populations in rank selection. Reproducible mixing or stream splitting avoids the collisions that simple addition of indices can cause. Streams can be derived directly from the root and their indices. The seed range places no restriction on the size of a generator's internal state.
 
-Within a replicate, the bootstrap follows sample order. Profile initialization draws follow the bootstrap, then the signature embedding rows and finally the sample embedding rows. Each rank collects its replicates in index order and ranks are evaluated in increasing order. Scheduling remains flexible. In a fixed numerical environment, changing worker count or completion order leaves the seeded results unchanged, including replicate retention and rank selection.
+Within a replicate, the bootstrap follows sample order. Above rank one, the first profile initialization draws follow the bootstrap, then the signature embedding rows and finally the sample embedding rows. Each additional start has its own stream. The same bootstrap supplies every start and restart of this replicate. Each rank collects its replicates in index order and ranks are evaluated in increasing order. Scheduling remains flexible. In a fixed numerical environment, changing worker count or completion order leaves the seeded results unchanged, including replicate retention and rank selection.
 
 These streams leave the caller's random state unchanged. The generator, sampling convention and versions accompany the results because an identical seed can yield different draws under different sampling algorithms.
 
@@ -91,6 +98,12 @@ T_n=\sum_f Z_{fn}.
 $$
 
 The optimizer uses $Z$ and its finite positive totals $T_n$. The internal error calculation uses $Y$, preserving the distinction between a true zero and the numerical floor. Final sample contributions are always estimated against $X$.
+
+### Rank one and repeated starts
+
+At $K=1$ discovery pools the floored counts, setting $P_{f1}=\max(\sum_n Z_{fn}/\sum_n T_n,\epsilon)$ and $A_{1n}=T_n$. Normalize $P$ to $W$ and project on $X$ as in Section 5. Record a completed direct solution with zero iterations, converged status and empty start and restart scores. Only a bootstrap draw may be supplied. Skip embedding estimation and restart selection. A standalone fit still runs the iterative optimizer at any positive rank.
+
+At $K>1$ run Sections 2–4 once for each start on the same prepared matrix. Supplied initial profiles or embeddings apply to start zero. Keep the candidate with the highest final objective, retaining the earlier start at a tie. Record the objective of every start. The winner supplies the original-scale errors used for filtering in Section 5.
 
 ## 2. Model and initialization
 
@@ -238,7 +251,7 @@ This recovery is exceptional because $q_k$ equals the positive allocation total 
 
 **Timing matters.** The iteration ends with $P^+,A^+,U^+,V^+,a^+,b^+,\tau^+$. The retained $A^+$ comes from the sample-total adjustment at the beginning of this iteration. That same matrix enters the objective and internal reconstruction. The new signature offsets and embeddings first affect the latent exposures in the next iteration.
 
-Objective checks occur at positive multiples of the configured interval. The first comparison uses the initial state as its baseline. A nonfinite initial or checked objective is a numerical failure. With successive checks $\mathcal L_0,\mathcal L_1$, the relative change is
+Convergence checks occur at positive multiples of the configured interval. The first comparison uses the initial state as its baseline. A nonfinite initial or checked objective is a numerical failure. With successive checks $\mathcal L_0,\mathcal L_1$, the relative change is
 
 $$
 \frac{\lvert\mathcal L_1-\mathcal L_0\rvert}
@@ -253,7 +266,7 @@ A fit converges at a check only when all three conditions hold.
 
 Checks before the minimum still supply the baseline for the next check. Earlier row exhaustion does not veto a later successful check. A small decrease in the objective can satisfy the absolute-change criterion.
 
-The iteration cap ends the fit even between checks. A scheduled check exactly at the cap can establish convergence. In the absence of convergence, the final iterate remains available with its status recorded. Zero tolerance or a minimum above the cap always gives an unconverged result.
+The iteration cap ends the fit even between checks. A scheduled check exactly at the cap can establish convergence. Between checks evaluate the final objective at the cap for comparing candidates, without a further convergence test. In the absence of convergence, the final iterate remains available with its status recorded. Zero tolerance or a minimum above the cap always gives an unconverged result.
 
 ## 4. Embedding optimization
 
@@ -404,7 +417,7 @@ where $\Phi$ is the standard normal distribution function. A constant pooled vec
 
 ### Selecting the replicates to combine
 
-Filtering compares the original-count total errors $e_r$ of replicates $r$ at each rank, preserving their input order. A sole replicate always survives, as do all replicates if filtering is disabled. Reaching the iteration cap without convergence does not disqualify a replicate. Each median below is the middle ordered value for an odd number of observations and the arithmetic mean of the two middle values for an even number.
+Filtering compares the original-count total errors $e_r$ of the initial winners at each rank, preserving their input order. Record this value as `screen_error` before restarts. The final `total_error` can differ. A sole replicate always survives, as do all replicates if filtering is disabled. Reaching the iteration cap without convergence does not disqualify a replicate. Each median below is the middle ordered value for an odd number of observations and the arithmetic mean of the two middle values for an even number.
 
 | Filter | Default threshold | Retention rule |
 |---|---|---|
@@ -414,9 +427,32 @@ Filtering compares the original-count total errors $e_r$ of replicates $r$ at ea
 
 The multiplier used by either of the first two filters must be finite and nonnegative. The distribution filter has its own probability threshold in $[0,1]$ and adjustable tail percentile, default 90. The reference is also compared with itself. A single tested rank with no surviving replicate causes discovery to fail.
 
+### Restart medoids
+
+For $K>1$ with restarts enabled, let $n$ denote all survivors of the filter. Each survivor $r$ supplies the entire matrix $W_r$ of normalized profiles. For each pair, find the optimal one-to-one assignment of columns and compute the mean cosine distance
+
+$$
+D_{rs}=\frac1K\min_{\pi}\sum_{j=1}^K
+d_{\cos}(W_{r,\cdot j},W_{s,\cdot\pi(j)}).
+$$
+
+Here $\pi$ runs over permutations and Section 6 defines $d_{\cos}$. A group's medoid minimizes the sum of $D$ to all its members. Choose the earliest member at equality. Use the overall medoid if the limit is one or no eligible split qualifies.
+
+**Tree.** Treat $D$ as squared dissimilarities. With $J=I-\mathbf 1\mathbf 1^\top/n$ and $G=-JDJ/2$, add $\max(0,-2\lambda_{\min}(G))$ to every off-diagonal entry of $D$ before taking square roots. This gives Euclidean distances for Ward linkage. The reference tree uses SciPy's `ward` on the condensed distances in replicate order. Silhouettes and medoid choices always use the original $D$.
+
+**Cuts.** Begin with the entire tree active. Visit its merges in reverse order, considering only active groups. A child qualifies when $10\,\mathrm{size}\ge n$, with the same $n$ throughout.
+
+- If both children qualify, replace the parent with both. Score this partition and stop when the number of active groups reaches the limit.
+- If one qualifies, replace the parent with that child. Skip the small branch without consuming a split or scoring another partition at this group count.
+- If neither qualifies, retain the parent as a terminal group.
+
+Compute the mean silhouette across included replicates for each scored partition, giving every included replicate equal weight. Section 6 defines the individual silhouette including singleton and zero-distance cases. Choose the best mean at least 0.50, preferring fewer groups for equal scores. Within the resulting groups select one medoid each. Order groups by decreasing size, then by earliest member. These groups determine restart sources only. For example, a tree over 43 survivors can skip three isolated singleton branches before considering two groups of 20. All 43 survivors still participate in restarts and consensus.
+
+**Competition.** Freeze the source fits before restarting any survivor. For every surviving replicate and every source, initialize $P,U,V$ with the source's $W,U,V$ and initialize the remaining state as in Section 2. Optimize on the recipient's prepared counts. Compare the original winner first, followed by each restart in source order, replacing the winner only on a strictly larger final objective. Retain the filter membership unchanged. Keep the winning profiles, errors and convergence status and record every restart objective and the winning source, if any.
+
 ## 6. Consensus
 
-Let $R_K$ be the number retained at rank $K$. A consensus groups the $M_K=KR_K$ retained profile columns into $K$ groups. Each consensus column is the arithmetic mean of the columns in its group, normalized to unit sum. Its support is the number of columns in that group. Because the consensus profiles form a new basis, Section 5 supplies a fresh fit of exposures and reconstruction errors. Averaging replicate exposures would in general yield a different estimate.
+Let $R_K$ be the number retained at rank $K$. A consensus groups the $M_K=KR_K$ profile columns of the final retained winners into $K$ groups. Each consensus column is the arithmetic mean of the columns in its group, normalized to unit sum. For a singleton or exact repeats copy the already normalized column unchanged. Its support is the number of columns in that group. Because the consensus profiles form a new basis, Section 5 supplies a fresh fit of exposures and reconstruction errors. Averaging replicate exposures would in general yield a different estimate.
 
 Two special cases take priority over ordinary grouping and silhouette scoring.
 
@@ -437,13 +473,15 @@ Distances are nonnegative, with small negative roundoff corrected to zero. Resol
 
 Preserve component order through all decisions that depend on indices. A final permutation for presentation carries all associated results with it. Document the ordering and tie conventions. If they differ from the [reference conventions](#ties-in-grouping-and-alignment), agreement at ties requires separate verification.
 
-**Average-linkage hierarchy.** The default method pools unit-sum columns in replicate order and then component order. Starting from singleton groups, each merge joins the pair with the smallest mean distance across all pairs of their members. The recorded sequence includes the order in which the hierarchy resolves ties. A replicate can contribute more than one column to a group.
+**Alignment to the overall medoid.** With a catalog this is the default. Recompute the distances $D$ and medoid on all retained winners after competition. Align each winner directly to that medoid with the minimum total cosine assignment, using the identity on the medoid itself. Group by medoid column, then reorder groups to follow the first retained replicate. Every winner contributes one profile to each mean, regardless of its restart source. No replicate blocks enter the calculation.
+
+**Average-linkage hierarchy.** The default without a catalog pools unit-sum columns in replicate order and then component order. Starting from singleton groups, each merge joins the pair with the smallest mean distance across all pairs of their members. The recorded sequence includes the order in which the hierarchy resolves ties. A replicate can contribute more than one column to a group.
 
 **Cutting the tree.** The first $M_K-j$ recorded merges define the $j$ groups among $M_K$ profiles, even if a cut separates merges at the same height. For example, if a four-profile tree first joins A with B and then C with D at the same height, the three-group cut is $\lbrace A,B\rbrace,\lbrace C\rbrace,\lbrace D\rbrace$. Consensus uses $j=K$. The same rule applies at every candidate group count in [Section 7](#consistency-of-a-fitted-rank-with-the-profile-population).
 
 **Alignment to the first retained fit.** Each subsequent fit is paired with the first retained fit by the one-to-one assignment of columns minimizing total cosine distance. Columns assigned to the same position in the first fit form a group. The anchor stays fixed throughout.
 
-**Alignment through pairwise matches.** Each pair of retained fits has its own optimal assignment. The summed assignment costs give edge weights on a complete graph of the fits. A minimum spanning tree takes edges in increasing cost order, resolving equal costs by the ordered pair of replicate indices and ignoring edges that would create cycles. Composing assignments or their inverses along unique paths to a common anchor identifies a group of columns for each anchor position. Either alignment method gives support $R_K$ to every group.
+**Alignment through pairwise matches.** Each pair of retained fits has its own optimal assignment. The summed assignment costs give edge weights on a complete graph of the fits. A minimum spanning tree takes edges in increasing cost order, resolving equal costs by the ordered pair of replicate indices and ignoring edges that would create cycles. Composing assignments or their inverses along unique paths to a common anchor identifies a group of columns for each anchor position. Every alignment method gives support $R_K$ to every group.
 
 ### Silhouettes and stability
 
@@ -468,7 +506,50 @@ A rank is **stable** when all three quantities with thresholds meet or exceed th
 
 Throughout rank selection, $K_{\min}$ and $K_{\max}$ are the effective bounds of the tested grid. In particular, $K_{\max}$ is the smaller of the requested maximum and the number of specimens in this pass, including when computing the gap statistic. A single tested rank is selected even if unstable. Its stability is still reported. This fixed-rank experiment has no consistency estimates, adjacent comparisons, fallback or search-boundary flag.
 
-For a larger grid, every selection rule includes the adjacent-rank probabilities. Only the default rule requires the additional consistency calculation. A single-rank grid and the four adjacent-rank rules consume no reference draws.
+With a catalog, score the panel at every rank, including a fixed rank. Without a catalog, a multi-rank search includes adjacent-rank probabilities. Only multi-rank consistency selection consumes reference draws.
+
+### Sparse KL matching and refitting
+
+Let the catalog be a finite nonnegative matrix with one row per channel and one column per reference signature. Require the same channel order, labels and naming status as the target, compatible channel system declarations and positive column totals. Normalize each column to a probability distribution, yielding $C$. The reference order determines row order in all reported mixtures and exposures.
+
+**One target.** For a unit-mass target $p$ and allowed references $A$, minimize
+
+$$
+\sum_{f:p_f>0}p_f\log\frac{p_f}{(Cw)_f}
++\lambda\,\#\{j:w_j>0\},
+\qquad \sum_j w_j=1,\quad w_j\ge 0,\quad w_j=0\text{ for }j\notin A .
+$$
+
+Positive target mass requires positive prediction in every occupied channel. An infeasible fit fails. Normalize before dropping any zero target channels from the calculation. For a fixed candidate subset the negative log-likelihood is convex in the weights. Across subsets the reference solver bounds the unexamined improvements and checks a final penalized objective gap of at most $10^{-8}$ nats per unit target mass. For numerical ties prefer fewer active references, then the lexicographically earliest ordered tuple of their catalog positions. Record the unpenalized forward KL, penalized score, objective gap and count of distinct sets visited.
+
+**Matching.** Apply this rule to each normalized consensus profile using the full catalog at $\lambda=0.01$ by default. For SBS96, apply the following cleanup once unless disabled. Automatic cleanup interprets 96 rows as SBS96 unless an alternative system is declared. Explicit SBS96 requires exactly 96 channels.
+
+For every $0<w_j<1$, set $a_{fj}=w_jC_{fj}$. Remove reference $j$ if both conditions hold
+
+$$
+\sum_{f:a_{fj}>0.01}a_{fj}<0.15,
+\qquad \frac{\max_f a_{fj}}{\max_f p_f}<0.25.
+$$
+
+Test all contributions simultaneously. After removals solve on the survivors once with zero penalty. If none remain or they fail to cover the positive channels, return a zero column and an unresolved-profile warning. Preserve the raw and final mixtures, removal identities and final KL when resolved. Form the panel in catalog order from all references positive in at least one final column. An empty panel fails.
+
+**Refitting.** For the selected rank, use each original specimen spectrum divided by its observed burden as $p$, restricting $A$ to the corresponding panel. Use $\lambda=0.001$ by default, without cleanup. Multiplying the fitted fractions by the observed burden gives named exposures. A zero-burden target has zero fractions and exposures with a warning. Standalone refitting permits a nonempty subset of catalog references or uses the full catalog if the panel is omitted. Preserve zero rows outside the panel.
+
+### Channel minimum
+
+Match the full consensus once per rank. Generate 20 independent permutations of the channel indices from PCG64 initialized by the channel seed. Score each distinct panel of $m$ references using the same 20 permutations. For each permutation, split after $\lceil F/2\rceil$ channels. Use each half as training set $T$ with the other half $V$ held out. Retain each catalog profile's relative mass across both halves. For prediction the reference implementation preserves rounded probability columns within $10^{-6}$ of unit mass and scales other columns to unit mass before partitioning.
+
+For training use the panel's columns sorted by identifier, integer labels before strings. Initialize every temporary exposure $h_{jn}$ to $\sum_{f\in T}\sum_{i=1}^N X_{fi}/(mN)$. With $\delta=10^{-9}$ repeat the following simultaneous multiplicative update 300 times
+
+$$
+h_{jn}\leftarrow h_{jn}
+\frac{\sum_{f\in T}C_{fj}X_{fn}/\max((Ch)_{fn},\delta)}
+{\max(\sum_{f\in T}C_{fj},\delta)}.
+$$
+
+Predict $y_{fn}=\max((Ch)_{fn},\delta)$ for $f\in V$. For each specimen, sum the Poisson deviance $2\sum_{f\in V}[X_{fn}\log(X_{fn}/y_{fn})-X_{fn}+y_{fn}]$ across both directions and average over the 20 partitions. Zero observations contribute $2y_{fn}$. Clamp any negative roundoff in the final loss to zero. These are conditional predictions because discovery and panel selection used all channels.
+
+Choose the rank with the smallest sum of specimen losses, breaking an exact tie by smaller rank. Report the mean per specimen for each rank. No stability veto, standard-error margin, gap statistic or adjacent test enters this rule. Use the winning panel for the separate full-count refit above. The number of named references may differ from $K$.
 
 ### Consistency of a fitted rank with the profile population
 
@@ -532,7 +613,7 @@ Thresholds apply before rounding for display. At the default thresholds, a full 
 
 ### Selecting the final consensus
 
-Each row gives one rank selection rule. The first defined result from the left determines the final rank. An extremum of an empty set is undefined.
+For a multi-rank search without a catalog, each row gives one rank selection rule. The first defined result from the left determines the final rank. An extremum of an empty set is undefined.
 
 | Rule | Preferred | First fallback | Second fallback | Last resort |
 |---|---|---|---|---|
@@ -554,7 +635,8 @@ The main result is the consensus at the selected rank. Each completed pass retai
 |---|---|
 | Selected solution | Rank, channel-by-signature matrix $W$, signature-by-sample matrix $H$, supports, group and pooled silhouettes, total error and sample errors |
 | Each candidate rank | Its consensus and the same diagnostics, retained replicate indices and counts, and stability decision |
-| Rank selection | Tested ranks, stable ranks, optimal group counts and consistent ranks when computed, adjacent-rank probabilities in order and the selection decision |
+| Rank selection | Tested ranks, stable ranks, optimal group counts, consistent ranks and adjacent-rank probabilities where computed, and the selection decision |
+| Catalog discovery | Per-rank panels and specimen losses, mean deviance by rank, selected raw and cleaned mixtures, named exposures and fractions |
 | Each replicate | Rank and replicate identity, internal and original-scale errors, iterations completed, convergence status and warnings. Detailed inspection also gives internal $P,A$ and reportable $W,H$. |
 
 When only the selected solution and decision evidence are needed, an implementation can release intermediate arrays after their last use. For example, a replicate's original-count errors can be retained after its exposures have served their purpose. Keep the profiles needed for consensus and consistency until those calculations finish. Detailed inspection can retain arrays on request. No duplicate copy of the selected rank or separate file per replicate is necessary.
@@ -734,7 +816,7 @@ Eligibility, biological exclusions and minimum mutation burdens are study-design
 
 ### Compute a relative exposure for each sample
 
-The screen relates the counts $X$ to the original-scale exposures $H$ of the selected [consensus](#estimating-contributions-on-the-original-count-scale). The exposure matrix has $K\geq1$ components and the same $N$ specimens in the same order. It contains finite nonnegative values with no missing or masked observations. Specimen and component identifiers are unique on their respective axes.
+The screen uses de novo NNLS exposures even when a catalog is supplied. It relates the counts $X$ to the original-scale exposures $H$ of the selected [consensus](#estimating-contributions-on-the-original-count-scale). The exposure matrix has $K\geq1$ components and the same $N$ specimens in the same order. It contains finite nonnegative values with no missing or masked observations. Specimen and component identifiers are unique on their respective axes.
 
 When the screen is applied separately, specimen labels on both matrices must agree exactly. Labels from one matrix identify the corresponding positions on an unnamed axis of the other. If neither specimen axis has labels, the original zero-based positions serve as identities throughout. The rows of $H$ identify components by their labels or, if unnamed, by their zero-based positions.
 
@@ -780,7 +862,7 @@ The initial pass uses the entire supplied cohort. One screen of its consensus ex
 | Proposals leave fewer than two specimens | All specimens remain. The diagnostics preserve the rejected proposals and the initial estimate is final. |
 | Proposals leave at least two specimens | All proposed specimens are removed together. A fresh discovery on the surviving original columns supplies the final estimate. |
 
-In the third case the cleaned pass restarts the random streams with the same effective seed, even if originally generated. It uses the same requested settings and worker allocation. All transformations, fits, filtering, consensus and rank selection are repeated. The default upper bound becomes $\min(20,N-\lvert D\rvert)$. A requested minimum above the new ceiling is an error. The cleaned solution undergoes no further screening. A failure identifies the affected pass and ends the experiment, including when the initial fit succeeded.
+In the third case the cleaned pass restarts the random streams with the same effective seed, even if originally generated. It uses the same requested settings and worker allocation. All transformations, fits, filtering, consensus and rank selection are repeated. Catalog discovery repeats matching, channel prediction and named refitting on the surviving population. The default upper bound becomes $\min(20,N-\lvert D\rvert)$. A requested minimum above the new ceiling is an error. The cleaned solution undergoes no further screening. A failure identifies the affected pass and ends the experiment, including when the initial fit succeeded.
 
 The final estimate belongs to one of these passes. Each pass retains its own rank, $W$, $H$, specimen identities and [evidence for selection](#evidence-behind-each-decision). Actual removals name the responsible **initial** components. The same label in the cleaned fit can describe a different spectrum. When no second pass occurs there are no actual removals.
 
@@ -904,14 +986,15 @@ Each merge reduces the group count by one, including separate merges at equal he
 
 For the four points $0,1,4,5$ with absolute distance, joining $0$ with $1$ and $4$ with $5$ at height one gives $D_3=0.5$ and $D_2=1$. The final merge at height four adds $4\cdot2\cdot2=16$ to the two within-pair sums, giving $D_1=18/4$. The curve is $(4.5,1,0.5,0)$. Collapsing the tied merges would lose the three-group result.
 
-**Ties and cost.** With 20 retained fits at rank 20, each observed or reference tree starts with 400 profiles and 79,800 pairwise distances. Rescanning every remaining pair at each merge would examine about 10.7 million entries per tree. Efficient average-linkage and assignment algorithms can use documented deterministic tie conventions. The [reference example](#ties-in-grouping-and-alignment) tests both a tie created by averaging and two equally good assignments. Comparing the actual groups and pairings reveals whether the algorithm also reproduces the reference choices at equality. Distinct initial distances alone cannot rule out later ties.
+**Ties and cost.** If all 40 requested replicates are retained at rank 20, each observed or reference tree starts with 800 profiles and 319,600 pairwise distances. Rescanning every remaining pair at each merge would examine about 85.3 million entries per tree. Efficient average-linkage and assignment algorithms can use documented deterministic tie conventions. The [reference example](#ties-in-grouping-and-alignment) tests both a tie created by averaging and two equally good assignments. Comparing the actual groups and pairings reveals whether the algorithm also reproduces the reference choices at equality. Distinct initial distances alone cannot rule out later ties.
 
 ### Memory and diagnostic evidence
 
-Storing separate binary64 copies of $P,A,W,H$ for every replicate at rank $K$ takes $16RK(F+N)$ bytes. At 96 channels, 1,000 specimens and 20 replicates per rank, these arrays alone occupy about 70 MiB across ranks 1–20. Their useful lifetimes differ.
+Storing separate binary64 copies of $P,A,W,H$ for every replicate at rank $K$ takes $16RK(F+N)$ bytes. At 96 channels, 1,000 specimens and 40 replicates per rank, these arrays alone occupy about 140 MiB across ranks 1–20. Their useful lifetimes differ.
 
 | Replicate arrays | When routine discovery can release them |
 |---|---|
+| Initial winning embeddings $U,V$ | After choosing restart sources. Freeze the source arrays through all restarts. |
 | Internal profiles $P$ and activities $A$ | After computing the internal errors and deriving $W$ from $P$ |
 | Original-count exposures $H$ | Once the reconstruction errors and any necessary numerical checks are complete |
 | Reportable profiles $W$ | After filtering for rejected fits, and after consensus, stability and any consistency calculation for retained fits |
@@ -952,9 +1035,10 @@ The implementation makes its scientific defaults available independently of runn
 | Decision | Information retained |
 |---|---|
 | Search and preparation | Requested rank bounds, replicate count, whether counts were resampled, whether totals were normalized, and the burden multiplier or the fact that scaling was disabled |
-| Optimization | Initialization method, automatic or fixed embedding dimension, iteration cap, minimum iteration count, check interval and convergence tolerance |
+| Optimization | Starts, maximum medoids, initialization method, automatic or fixed embedding dimension, iteration cap, minimum iteration count, check interval and convergence tolerance |
 | Replicate filtering | Method or absence of filtering, multiplier, significance level and tail percentile |
 | Consensus and stability | Grouping method, component order, conventions for tied merges and assignments, thresholds for the unweighted mean and weakest group silhouettes, and minimum retained fraction |
+| Catalog | Channel seed, matching and refit penalties, cleanup decision and catalog identity when supplied |
 | Rank selection | Selection rule, significance level and gap dissimilarity. A custom dissimilarity needs its identity, version and parameters. |
 | Population | Ordered channel and specimen identities, which axes were originally unnamed, and the original positions contributing to each pass |
 
@@ -968,8 +1052,8 @@ The following evidence accompanies each pass, even when the analysis has only on
 |---|---|
 | Pass | Matrix dimensions and identities, original specimen positions in increasing order, ordered burdens, selected rank, total and sample errors, convergence and numerical warnings |
 | Each rank | Actual dimension, consensus error, supports, individual group silhouettes, pooled and unweighted mean silhouettes, minimum silhouette, retained fraction, stability and optimal group count when computed |
-| Replicates | Number of iterations, convergence flag, internal and original-count errors, retained index list and relevant filter boundary or comparison probabilities. Include converged counts before and after filtering. |
-| Selection | Stable ranks, consistent ranks and optimal group counts where evaluated, adjacent full and tail probabilities, selection rule, fallback level and the [boundary decision](#selecting-the-final-consensus), including any specimen limit. A fixed rank has no consistency estimate, adjacent comparisons, fallback or boundary warning. |
+| Replicates | Pre-restart errors, start and restart objectives, source medoid IDs, winning sources, number of iterations, convergence flag, internal and original-count errors, retained index list and relevant filter boundary or comparison probabilities. Include converged counts before and after filtering. |
+| Selection | Matched panel and loss per specimen at each rank for channel prediction, stable ranks, consistent ranks and optimal group counts where evaluated, adjacent full and tail probabilities when applicable, selection rule, fallback level and the [boundary decision](#selecting-the-final-consensus), including any specimen limit. A fixed rank has no consistency estimate, adjacent comparisons, fallback or boundary warning. |
 | Cohort screen | The gate, required decrease, removal fraction and rounded limit, numerical reduction convention, initial Gini, each proposed position and resulting Gini by component, the reason testing stopped and the actual removals. Undefined values remain distinct from zero. |
 
 A reader can distinguish no proposals from proposals rejected because fewer than two specimens would remain. In either case the analysis contains only the initial pass. When cleaning takes place, the removals equal the proposals and the cleaned positions are their exact complement. Each removed specimen is associated once with all responsible initial components in profile order.
@@ -1014,13 +1098,13 @@ For example, both $(0.8,0.2)^\top$ and $(80,20)^\top$ give the same sampling pro
 
 At each rank, the number of converged fits among all $R$ replicates and among the $R_K$ retained replicates answer different questions. For example, if 18 of 20 fits converge but only 10 of 12 retained fits converge, both fits that reached the iteration cap contributed to the consensus. A selected consensus that includes such fits carries a warning. They remain eligible under Section 5.
 
-An automatic search also flags ranks with only one retained fit. The silhouette of one is assigned by convention and provides no evidence of agreement across independent fits. The retention threshold still applies, and the consistency calculation still runs for $K>1$ under the default rule. A fixed-rank run makes no comparison with other ranks.
+An automatic search also flags ranks with only one retained fit. The silhouette of one is assigned by convention and provides no evidence of agreement across independent fits. The retention threshold still applies, and the consistency calculation still runs for $K>1$ under the consistency rule. A fixed-rank run makes no comparison with other ranks.
 
 Convergence measures changes in the objective, coordinates and predictors. When different parameter values produce nearly the same predicted counts, small accepted steps can occur far from the optimum. Similar profiles may also permit quite different allocations of mutations between signatures. To assess this uncertainty, repeat discovery with independent seeds, compare selected ranks, match profiles by cosine distance and examine the corresponding exposures sample by sample. Inspect reconstructions alongside exposures, particularly when the least-squares solution is nonunique. Neither convergence nor stability establishes a biological origin for a signature.
 
 ### A complete fixed-rank experiment
 
-Consider original count columns $(6,2)^\top$ and $(2,6)^\top$. The experiment fixes rank 1 and uses three replicates, flat initialization, a minimum of two iterations, a cap of three and an objective check every iteration. Other settings take their defaults. The following bootstrap columns and zero starting embeddings replace random draws for this calculation.
+Consider original count columns $(6,2)^\top$ and $(2,6)^\top$. The experiment fixes rank 1 and uses three replicates without a catalog. The following bootstrap columns replace random draws for this calculation.
 
 | Replicate index | Bootstrap columns | First entry of $W$ | Original-count total error |
 |---|---|---:|---:|
@@ -1028,16 +1112,16 @@ Consider original count columns $(6,2)^\top$ and $(2,6)^\top$. The experiment fi
 | 1 | $(6,2)^\top$, $(4,4)^\top$ | 0.625 | 2.764105078379 |
 | 2 | $(7,1)^\top$, $(7,1)^\top$ | 0.875 | 11.299413987606 |
 
-Rescaling multiplies each draw by 2.5. After the first update $A=C=(20,20)$, both embeddings remain zero, $\tau=\epsilon$ and the profile equals the pooled channel fractions. All three fits converge on iteration 2. The median plus five median absolute deviations is about 6.119667595. Replicates 0 and 1 survive. Their consensus has support 2, silhouette 1 and $W=(9,7)^\top/16$. Refitting the original columns gives $H=(544,480)/65$ and total error $2.252203763794$. The displayed errors have an absolute tolerance of $10^{-10}$. Rank 1 is stable. Fixed selection requires no adjacent comparisons or gap draws.
+Rescaling multiplies each draw by 2.5. Each direct solution has $A=(20,20)$ and a profile equal to the pooled channel fractions. All three return zero iterations. The median plus five median absolute deviations is about 6.119667595. Replicates 0 and 1 survive. Their consensus has support 2, silhouette 1 and $W=(9,7)^\top/16$. Refitting the original columns gives $H=(544,480)/65$ and total error $2.252203763794$. The displayed errors have an absolute tolerance of $10^{-10}$. Rank 1 is stable. Fixed selection requires no adjacent comparisons or gap draws.
 
 ### A complete two-pass experiment
 
-The four columns are $x,y,x,x$ in that order, where $x=(3,1)^\top$ and $y=(1,3)^\top$. Both passes test ranks 1 and 2 with two replicates each, a minimum of two iterations, a cap of three and a check every iteration. Other settings take their defaults. Both replicates of a rank use the same supplied draws and zero starting embeddings. Each of the 50 rank-two reference populations uses uniform fractions $(1,3,5,7)/8$ on the first channel and their complements on the second before scaling to the channel ranges.
+The four columns are $x,y,x,x$ in that order, where $x=(3,1)^\top$ and $y=(1,3)^\top$. Both passes test ranks 1 and 2 with two replicates each, a minimum of two iterations, a cap of three and a check every iteration. Set one start and zero restart medoids, without a catalog. Both replicates of a rank use the same supplied bootstrap. Only rank two uses supplied initial profiles and zero starting embeddings. Each of the 50 rank-two reference populations uses uniform fractions $(1,3,5,7)/8$ on the first channel and their complements on the second before scaling to the channel ranges.
 
-- **Initial pass.** Every bootstrap column is $(2,2)^\top$. Rank one starts at $(1,1)^\top/2$. Rank two starts at $(49,15)^\top/64$ and $(15,49)^\top/64$.
-- **Cleaned pass.** Every bootstrap column is $x$ and all initial profiles at either rank are $x/4$.
+- **Initial pass.** Every bootstrap column is $(2,2)^\top$. Pooling gives rank one $(1,1)^\top/2$. Rank two starts at $(49,15)^\top/64$ and $(15,49)^\top/64$.
+- **Cleaned pass.** Every bootstrap column is $x$ and both supplied rank-two profiles equal $x/4$.
 
-All eight fits converge on iteration 2 with unchanged starting profiles, transformed burden 20 and variance $\epsilon$. Both replicates survive at every rank. Initially the rank-two observed dispersions are approximately $(0.44021325,0,0,0)$ and the reference dispersions $(0.15627814,0.03037881,0.01518940,0)$. The absolute tolerance is $10^{-7}$. Both initial ranks are stable and consistent, so rank 2 wins. The component order here follows the starting profiles after alignment. The original exposures are $(66,2)^\top/17$ for $x$ and $(2,66)^\top/17$ for $y$.
+Every transformed burden is 20. The four pooled solutions use zero iterations. The four rank-two fits converge on iteration 2 with unchanged starting profiles and variance $\epsilon$. Both replicates survive at every rank. Initially the rank-two observed dispersions are approximately $(0.44021325,0,0,0)$ and the reference dispersions $(0.15627814,0.03037881,0.01518940,0)$. The absolute tolerance is $10^{-7}$. Both initial ranks are stable and consistent, so rank 2 wins. The component order here follows the starting profiles after alignment. The original exposures are $(66,2)^\top/17$ for $x$ and $(2,66)^\top/17$ for $y$.
 
 The second component's Gini falls from $2/3$ to zero on removal of original position 1. Both ranks are tested again. The cleaned rank-two profiles are identical and the gap curve is zero, giving one optimal group. Rank 1 wins. The survivors have original positions $(0,2,3)$, profile $x/4$, exposures $(4,4,4)$ and zero final error to within $10^{-10}$. The two pass identities can be verified separately. No additional Gini screen occurs.
 
@@ -1055,9 +1139,9 @@ Component order matters within an update. For unordered final solutions, minimum
 
 ### Scientific context
 
-The model is motivated by [Jin et al., Correlation-aware discovery of co-occurring mutational signatures in cancer](https://doi.org/10.64898/2026.09.14.751548). The [earlier publication on discovery, preprocessing and validation](https://www.nature.com/articles/s41588-024-01659-0) provides the background for the cohort screen and rank assessment. The equations, conventions and examples here define the experiment independently.
+[Jin, Geiger and colleagues](https://doi.org/10.64898/2026.09.14.751548) developed the Cornet model and fitting algorithm described in Sections 2–4. [Sonata](https://github.com/parklab/Sonata) is their implementation. The [MuSiCal paper](https://www.nature.com/articles/s41588-024-01659-0) describes the background for cohort screening, hierarchical consensus and rank assessment without a catalog. The equations, conventions and examples here define Libretto’s experiment independently.
 
-[Boutsidis and Gallopoulos (2008)](https://doi.org/10.1016/j.patcog.2007.09.010) introduced nonnegative double singular value decomposition (NNDSVD). The [initial profile rules](#initial-profiles) specify how Cornetto uses it, including the sign convention, tie handling, zero threshold and optional filling of zeros.
+[Boutsidis and Gallopoulos (2008)](https://doi.org/10.1016/j.patcog.2007.09.010) introduced nonnegative double singular value decomposition (NNDSVD). The [initial profile rules](#initial-profiles) specify how Libretto uses it, including the sign convention, tie handling, zero threshold and optional filling of zeros.
 
 ## Reference reproducibility
 
@@ -1065,10 +1149,10 @@ The mathematical calculation on fixed draws and the sampling distributions are p
 
 ### Random streams and draw order
 
-The reference uses PCG64 with the seed mixing and distribution samplers of NumPy 2.5.5. The root is the recorded unsigned 64-bit integer. The SeedSequence convention combines it with a spawn key $(0,K,r)$ for zero-based replicate $r$ of rank $K$. The separate key $(1)$, a sequence of length one, identifies the stream for gap references. A second cohort pass restarts the streams from the same root.
+The reference uses PCG64 with the seed mixing and distribution samplers of NumPy 2.5.5. The root is the recorded unsigned 64-bit integer. The SeedSequence convention combines it with a spawn key $(0,K,r)$ for zero-based replicate $r$ of rank $K$. The first start continues the replicate stream. Additional starts $s=1,2,\ldots$ use $(2,K,r,s)$. Restarts reuse the original count draw and consume no new initializations. Channel permutations use their separate seed directly. The separate key $(1)$, a sequence of length one, identifies the stream for gap references. A second cohort pass restarts the streams from the same root.
 
 1. When resampling is enabled, specimens are visited in input order. The positive channels start in input order with the first maximum exchanged with the last positive channel, as in [the sampling example](#reuse-the-sampling-distributions). A single occupied channel receives all trials without consuming a draw. The sampled counts are restored to the original channel order.
-2. Random initialization draws one Dirichlet vector per component in component order. For random filling of singular-vector starts, the independent normal draws visit missing entries by channel, then by component. Deterministic initializations consume no such draws.
+2. Above rank one, random initialization draws one Dirichlet vector per component in component order. For random filling of singular-vector starts, the independent normal draws visit missing entries by channel, then by component. Deterministic initializations consume no such draws.
 3. Standard normal embedding draws visit signature rows followed by specimen rows, in dimension order within each row.
 4. Gap references use increasing rank and reference index, with the profile index varying fastest within each channel. The retained population size determines how far this stream advances. When no gap calculation is needed it consumes no draws.
 
@@ -1078,7 +1162,7 @@ Exact replay also depends on the sampling algorithms, ties in matrix decompositi
 
 For replay, number pooled columns in replicate order and then component order. Identify a cluster by its smallest original column index. At an exactly tied minimum average-linkage distance, sort the two identifiers within each candidate pair and merge the lexicographically first pair. Order groups at the cut by their smallest member. This applies to both observed and reference trees.
 
-Among assignments of exactly minimum total cost, take the lexicographically first tuple of assigned column indices in row order. Use the first retained fit as the anchor and order aligned groups by its columns. In direct alignment the anchor supplies the rows. For an edge between two fits, use the earlier replicate as rows and the later as columns, then invert the assignment when traversing the edge backwards. These conventions describe the result. They do not require rescanning all pairs after each merge or enumerating permutations.
+Among assignments of exactly minimum total cost, take the lexicographically first tuple of assigned column indices in row order. Order aligned groups by the first retained fit’s columns, even if the anchor is a different fit. In direct alignment the anchor supplies the rows. For an edge between two fits, use the earlier replicate as rows and the later as columns, then invert the assignment when traversing the edge backwards. These conventions describe the result. They do not require rescanning all pairs after each merge or enumerating permutations.
 
 **A tie with distinct pairwise distances.** Divide each of these ordered columns by 16.
 

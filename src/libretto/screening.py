@@ -4,8 +4,7 @@ import math
 import numpy as np
 from numpy.typing import ArrayLike
 
-from intermezzo.data import Matrix, Record, burdens, fingerprint, matrix
-
+from .data import Matrix, Record, burdens, fingerprint, matrix
 from . import provenance
 
 

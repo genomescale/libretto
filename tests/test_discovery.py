@@ -2,23 +2,31 @@
 import numpy as np
 import pytest
 
-import cornetto as co
-from intermezzo.data import burdens
-from cornetto.discovery import _prepare
+import libretto as li
+from libretto.data import burdens
+from libretto.discovery import _prepare
 
 X = np.array([[3, 1, 3, 3], [1, 3, 1, 1]])
 FAST = dict(max_iter=3, min_iter=2, check_interval=1, replicates=2, max_rank=2)
 
 
+def test_default_replicates_per_rank():
+    result = li.discover(X, seed=42, max_rank=2, max_iter=2)
+    assert li.defaults().replicates == result.settings.replicates == 160
+    assert [len(rank.replicates) for rank in result.ranks] == [160, 160]
+    assert li.defaults().starts == result.settings.starts == 4
+    assert li.defaults().max_medoids == result.settings.max_medoids == 4
+
+
 def test_fixed_supplied():
     data = np.array([[6, 2], [2, 6]])
     samples = [data, [[6, 4], [2, 4]], [[7, 7], [1, 1]]]
-    fits = {(1, r): dict(bootstrap=s, U=[[0]], V=[[0], [0]]) for r, s in enumerate(samples)}
-    result = co.discover(data, max_rank=1, initialization="flat", replicates=3, seed=0,
+    fits = {(1, r): dict(bootstrap=s) for r, s in enumerate(samples)}
+    result = li.discover(data, max_rank=1, initialization="flat", replicates=3, seed=0,
                          max_iter=3, min_iter=2, check_interval=1, draws={"fits": fits}, detail=True)
     assert result.rank == 1 and tuple(result.retained) == (0, 1)
     assert result.converged == 3 and result.retained_converged == 2
-    assert all(f.iterations == 2 for f in result.fits)
+    assert all(f.iterations == 0 and not f.start_objectives for f in result.fits)
     assert result.selection.adjacent == () and result.selection.fallback is None
     np.testing.assert_allclose(result.W[:, 0], np.array([9, 7])/16, atol=1e-12)
     np.testing.assert_allclose(result.H[0], np.array([544, 480])/65, atol=1e-12)
@@ -27,22 +35,22 @@ def test_fixed_supplied():
 
 
 def test_isolated_fit_and_zero_target(tmp_path):
-    y = co.Matrix([[2], [4]], ["A", "B"], [1])
-    fit = co.fit(y, rank=3, seed=2**64-1, X=np.zeros_like(y.values), max_iter=1)
+    y = li.Matrix([[2], [4]], ["A", "B"], [1])
+    fit = li.fit(y, rank=3, seed=2**64-1, X=np.zeros_like(y.values), max_iter=1)
     assert not fit.converged and fit.warnings and fit.W.shape == (2, 3)
     assert fit.total_error == 0 and not fit.H.any()
-    restored = co.load(co.save(fit, tmp_path / "fit"))
+    restored = li.load(li.save(fit, tmp_path / "fit"))
     np.testing.assert_array_equal(restored.A, fit.A)
     with pytest.raises(ValueError):
-        co.fit(y, rank=1, X=co.Matrix([[1], [2]], ["A", "B"], ["1"]))
+        li.fit(y, rank=1, X=li.Matrix([[1], [2]], ["A", "B"], ["1"]))
     with pytest.raises(ValueError):
-        co.fit(y, rank=3, initialization="nndsvda")
+        li.fit(y, rank=3, initialization="nndsvda")
 
 
 @pytest.mark.parametrize("bad", [True, 1., -1, 2**64])
 def test_bad_seeds(bad):
     with pytest.raises(ValueError):
-        co.discover(X, seed=bad)
+        li.discover(X, seed=bad)
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -52,27 +60,27 @@ def test_bad_seeds(bad):
     dict(mean_threshold=-1.1), dict(selection="bogus"), dict(filter="none")])
 def test_preflight(kwargs):
     with pytest.raises(ValueError):
-        co.discover(X, **kwargs)
+        li.discover(X, **kwargs)
 
 
 @pytest.mark.parametrize("key", ["filter", "initialization", "selection", "consensus", "gap_distance"])
 def test_scalar_settings_reject_array_membership(key):
-    choice = None if key == "filter" else co.defaults()[key]
+    choice = None if key == "filter" else li.defaults()[key]
     for value in (np.array(choice), np.array([choice])):
         with pytest.raises(ValueError, match=key):
-            co.discover(X, **FAST, **{key: value})
+            li.discover(X, **FAST, **{key: value})
 
 
 def test_draw_containers_and_eligibility_before_scheduling(monkeypatch):
-    import cornetto.discovery as discovery
+    import libretto.discovery as discovery
     monkeypatch.setattr(discovery, "ThreadPoolExecutor", lambda **kw: pytest.fail("scheduled a worker"))
     for bad in [None, False, 0, []]:
         with pytest.raises(ValueError, match="draws"):
-            co.fit(X, rank=1, draws=bad)
+            li.fit(X, rank=1, draws=bad)
         with pytest.raises(ValueError, match="draws"):
-            co.discover_cohort(X, draws=bad, **FAST)
+            li.discover_cohort(X, draws=bad, **FAST)
         with pytest.raises(ValueError, match="draws"):
-            co.discover(X, draws=bad, **FAST)
+            li.discover(X, draws=bad, **FAST)
     for draws in [
         {"initial": []}, {"cleaned": {"fits": []}}, {"initial": {"references": []}},
         {"initial": {"references": {2: None}}}, {"initial": {"references": {True: []}}},
@@ -80,14 +88,14 @@ def test_draw_containers_and_eligibility_before_scheduling(monkeypatch):
         {"initial": {"references": {1: []}}}, {"initial": {"unknown": {}}},
     ]:
         with pytest.raises(ValueError):
-            co.discover_cohort(X, draws=draws, **FAST)
+            li.discover_cohort(X, draws=draws, **FAST)
     for fits in [
         {1: {}}, {(1,): {}}, {(1, 0): []}, {(1, 0): {"bad": []}},
         {(True, 0): {}}, {(1, False): {}}, {(1, 0.): {}}, {(1, 2): {}},
         {(3, 0): {}}, {(1, 0): {"bootstrap": X}},
     ]:
         with pytest.raises(ValueError):
-            co.discover(X, bootstrap=False, draws={"fits": fits}, **FAST)
+            li.discover(X, bootstrap=False, draws={"fits": fits}, **FAST)
 
 
 def test_reference_stream_consumed_once():
@@ -98,41 +106,41 @@ def test_reference_stream_consumed_once():
             seen.append(i)
             yield np.full((2, 2), .5)
 
-    r = co.discover(X, seed=1, draws={"fits": {}, "references": {2: references()}},
+    r = li.discover(X, seed=1, draws={"fits": {}, "references": {2: references()}},
                     max_rank=2, replicates=1, max_iter=1)
     assert seen == list(range(50))
     assert r.diagnostics.supplied.references == (2,)
-    assert co.verify(X, discovery=r).scope == "full"
+    assert li.verify(X, discovery=r).scope == "full"
 
 
 def test_cli_rejects_invalid_fits_before_work(tmp_path, capsys):
-    from cornetto.cli import main
+    from libretto.cli import main
     x = tmp_path / "counts.tsv"
     x.write_text("id\ts\na\t1\n")
     config = tmp_path / "config.json"
     config.write_text('{"draws":{"fits":[]}}')
     with pytest.raises(SystemExit) as err:
         main(["discover", "--counts", str(x), "--settings", str(config),
-              "--out", str(tmp_path / "bad")])
+              "--output-dir", str(tmp_path / "bad")])
     assert err.value.code == 2 and "draws.fits" in capsys.readouterr().err
     assert not (tmp_path / "bad").exists()
 
 
 def test_counts_and_exact_totals():
-    x = co.Matrix([[2**53], [1]])
-    assert _prepare(x, co.defaults())[1] == (2**53+1,)
+    x = li.Matrix([[2**53], [1]])
+    assert _prepare(x, li.defaults())[1] == (2**53+1,)
     assert burdens(x) == (2**53+1,)
     with pytest.raises(ValueError):
-        co.Matrix([[2**53+1], [0.5]])
+        li.Matrix([[2**53+1], [0.5]])
     with pytest.raises(ValueError):
-        co.discover([[2**63]])
+        li.discover([[2**63]])
     with pytest.raises(ValueError):
-        co.discover(np.ma.array(X, mask=X == 1))
+        li.discover(np.ma.array(X, mask=X == 1))
     with pytest.raises(ValueError):
-        co.discover([[0, 1]])
+        li.discover([[0, 1]])
     with pytest.raises(ValueError):
-        co.discover_cohort([[0, 1]], bootstrap=False)
-    result = co.discover(np.ma.array([[0, 1]], mask=False), bootstrap=False, **FAST)
+        li.discover_cohort([[0, 1]], bootstrap=False)
+    result = li.discover(np.ma.array([[0, 1]], mask=False), bootstrap=False, **FAST)
     assert result.H.shape[1] == 2 and not result.H[:, 0].any()
     assert result.selection.tested_ranks == (1, 2)
 
@@ -140,23 +148,23 @@ def test_counts_and_exact_totals():
 @pytest.mark.parametrize("labels", [[None], [True], [""], [1, 1], [1.0]])
 def test_invalid_identifiers(labels):
     with pytest.raises(ValueError):
-        co.Matrix(np.ones((1, len(labels))), cols=labels)
+        li.Matrix(np.ones((1, len(labels))), cols=labels)
 
 
 def test_typed_axes_and_zero_sign():
-    a = co.Matrix([[0, 0]], ["c"], ["1", 1])
-    b = co.Matrix([[-0., 0]], ["c"], ["1", 1])
-    c = co.Matrix([[0, 0]], ["c"], [1, "1"])
-    assert co.fingerprint(a) == co.fingerprint(b) != co.fingerprint(c)
+    a = li.Matrix([[0, 0]], ["c"], ["1", 1])
+    b = li.Matrix([[-0., 0]], ["c"], ["1", 1])
+    c = li.Matrix([[0, 0]], ["c"], [1, "1"])
+    assert li.fingerprint(a) == li.fingerprint(b) != li.fingerprint(c)
     with pytest.raises(ValueError):
-        co.Matrix([[1, 1]], cols=[0, False])
+        li.Matrix([[1, 1]], cols=[0, False])
 
 
 @pytest.mark.parametrize("seed", [0, 2**63 + 1, 2**64-1, None])
 def test_worker_replay_and_diagnostics(seed, tmp_path):
     state = np.random.get_state()
-    first = co.discover(X, seed=seed, **FAST)
-    second = co.discover(X, seed=first.seed, workers=2, detail=True, **FAST)
+    first = li.discover(X, seed=seed, **FAST)
+    second = li.discover(X, seed=first.seed, workers=2, detail=True, **FAST)
     assert second.rank == first.rank and first.seed == second.diagnostics.seed
     assert first.diagnostics.seed_origin == ("generated" if seed is None else "explicit")
     np.testing.assert_equal(np.random.get_state(), state)
@@ -167,16 +175,16 @@ def test_worker_replay_and_diagnostics(seed, tmp_path):
         assert "fits" not in a and len(b.fits) == FAST["replicates"]
         assert b.sample_errors is diag.sample_errors and not b.sample_errors.flags.writeable
         assert b.fits[0].sample_errors is b.replicates[0].sample_errors
-    path = co.save(first, tmp_path / "saved")
-    d = co.load_diagnostics(path / "diagnostics.json")
-    assert co.verify(X, diagnostics=d, W=first.W).seed == first.seed
-    assert co.verify(X, discovery=co.load(path)).scope == "full"
+    path = li.save(first, tmp_path / "saved")
+    d = li.load_diagnostics(path / "diagnostics.json")
+    assert li.verify(X, diagnostics=d, W=first.W).seed == first.seed
+    assert li.verify(X, discovery=li.load(path)).scope == "full"
     with pytest.raises(ValueError):
-        co.verify(X, diagnostics=co.Record(d, seed=False), W=first.W)
+        li.verify(X, diagnostics=li.Record(d, seed=False), W=first.W)
     with pytest.raises(ValueError):
-        co.verify(X, diagnostics=co.Record(d, completed=False), W=first.W)
+        li.verify(X, diagnostics=li.Record(d, completed=False), W=first.W)
     with pytest.raises(ValueError):
-        co.verify(X, discovery=first, W=first.W)
+        li.verify(X, discovery=first, W=first.W)
 
 
 @pytest.mark.parametrize("h,burden,expected", [
@@ -188,64 +196,64 @@ def test_worker_replay_and_diagnostics(seed, tmp_path):
     ([.5]*5, [1024] + [65536]*4, (0,))
 ])
 def test_screen(h, burden, expected):
-    result = co.screen(np.ones((1,len(h)))*burden, [h])
+    result = li.screen(np.ones((1,len(h)))*burden, [h])
     assert tuple(p.position for p in result.proposed) == expected
     assert result.removed == () and "seed" not in result.diagnostics
 
 
 def test_flag_union():
-    h = co.Matrix([[3,1,1,1,512,3,1,1,1], [1,3,3,1,512,1,1,1,1]], rows=["A", 2])
-    r = co.screen([[1024]*9], h)
+    h = li.Matrix([[3,1,1,1,512,3,1,1,1], [1,3,3,1,512,1,1,1,1]], rows=["A", 2])
+    r = li.screen([[1024]*9], h)
     assert [(v.position, v.components) for v in r.proposed] == [(2,(2,)), (4,("A",2)), (5,("A",))]
 
 
 def test_support_changes_screen():
     for d, count in ((0., 0), (2.**-41, 1)):
         t = d / (.75+d)
-        assert len(co.screen([[1024]*4], [[1024*t]*3+[1024]]).proposed) == count
+        assert len(li.screen([[1024]*4], [[1024*t]*3+[1024]]).proposed) == count
     for col, last, expected in (([32,992,0], [992,32,0], 1), ([0,960,64], [960,0,64], 0)):
-        assert len(co.screen([[1024]*4], np.array([col]*3+[last]).T).proposed) == expected
+        assert len(li.screen([[1024]*4], np.array([col]*3+[last]).T).proposed) == expected
 
 
 def test_no_second_pass_after_rejected_union(monkeypatch):
-    import cornetto.discovery as module
-    monkeypatch.setattr(module, "_screen", lambda *args: co.screen(
+    import libretto.discovery as module
+    monkeypatch.setattr(module, "_screen", lambda *args: li.screen(
         [[512]*3], [[500,1,1],[1,1,500]]).diagnostics)
-    result = co.discover_cohort([[512]*3], **FAST)
+    result = li.discover_cohort([[512]*3], **FAST)
     assert len(result.proposed) == 2 and not result.removed
     assert result.cleaned is None and result.final is result.initial
     assert result.diagnostics.screen.outcome == "fewer than two survivors"
 
 
 def test_failed_cleaned_pass_not_replaced(monkeypatch):
-    import cornetto.discovery as module
-    monkeypatch.setattr(module, "_screen", lambda *args: co.screen([[512]*3], [[500,1,1]]).diagnostics)
+    import libretto.discovery as module
+    monkeypatch.setattr(module, "_screen", lambda *args: li.screen([[512]*3], [[500,1,1]]).diagnostics)
     with pytest.raises(ValueError, match="cleaned discovery failed"):
-        co.discover_cohort([[512]*3], min_rank=3, max_rank=3, replicates=1, max_iter=1)
+        li.discover_cohort([[512]*3], min_rank=3, max_rank=3, replicates=1, max_iter=1)
 
 
 def test_publication_error_and_retry(tmp_path, monkeypatch):
-    from intermezzo import storage
-    r = co.discover(X, seed=1, **FAST)
+    from libretto import storage
+    r = li.discover(X, seed=1, **FAST)
     path = tmp_path / "output"
     def interrupt(*args):
         raise OSError("interrupted")
     with monkeypatch.context() as m:
         m.setattr(storage.os, "rename", interrupt)
         with pytest.raises(OSError):
-            co.save(r, path)
+            li.save(r, path)
     assert not path.exists()
-    co.save(r, path)
-    assert co.load(path).seed == 1
+    li.save(r, path)
+    assert li.load(path).seed == 1
     with pytest.raises(FileExistsError):
-        co.save(r, path)
+        li.save(r, path)
     (path/"arrays.npz").write_bytes(b"truncated")
     with pytest.raises(ValueError, match="altered"):
-        co.load(path)
+        li.load(path)
 
 
 def test_gini_sequential_order_and_screen_constants():
-    r = co.screen([[100]*5], [[1, 2, 3, 11, 55]])
+    r = li.screen([[100]*5], [[1, 2, 3, 11, 55]])
     d = r.diagnostics
     assert (d.gate, d.decrease, d.fraction, d.limit) == (.65, .05, .2, 1)
     assert d.evidence[0].initial_gini == np.nextafter(.65, 1)
@@ -257,7 +265,7 @@ def test_large_screen_preserves_order_and_sequential_prefix_arithmetic():
     totals = rng.integers(100, 500, 1000)
     h = rng.random(len(totals))
     h[[87, 350]] = 100 * totals[[87, 350]]
-    evidence, = co.screen(totals[None, :], h[None, :]).diagnostics.evidence
+    evidence, = li.screen(totals[None, :], h[None, :]).diagnostics.evidence
     order = sorted(range(len(totals)), key=lambda i: h[i] / totals[i])
 
     def gini():
@@ -276,24 +284,24 @@ def test_large_screen_preserves_order_and_sequential_prefix_arithmetic():
 
 
 def test_singleton_warning_automatic_only(tmp_path, capsys):
-    from cornetto.cli import main
+    from libretto.cli import main
 
     settings = dict(max_rank=2, replicates=1, seed=42, max_iter=200, min_iter=2)
     x = [[1, 1], [2, 3]]
-    r = co.discover(x, **settings)
+    r = li.discover(x, **settings)
     warnings = [w for w in r.warnings if "by convention" in w]
     assert len(warnings) == 2
     for k, msg in enumerate(warnings, 1):
         assert f"initial rank {k}" in msg and "1 of 1" in msg
     assert r.ranks[1].optimal_groups is not None
-    for r in (co.discover(x, min_rank=2, **settings), co.discover([[1]], **settings)):
+    for r in (li.discover(x, min_rank=2, **settings), li.discover([[1]], **settings)):
         assert all("by convention" not in w for w in r.warnings)
     path = tmp_path/"counts.tsv"
     path.write_text("id\tx\ty\na\t1\t1\nb\t2\t3\n")
-    main(["discover", "--counts", str(path), "--out", str(tmp_path/"run"),
+    main(["discover", "--counts", str(path), "--output-dir", str(tmp_path/"run"),
           "--max-rank", "2", "--replicates", "1", "--seed", "42", "--max-iter", "3"])
     assert capsys.readouterr().err.count("by convention") == 2
-    d = co.load_diagnostics(tmp_path/"run"/"diagnostics.json")
+    d = li.load_diagnostics(tmp_path/"run"/"diagnostics.json")
     assert sum("by convention" in w for w in d.warnings) == 2
 
 
@@ -301,8 +309,8 @@ def test_singleton_warning_automatic_only(tmp_path, capsys):
 def test_singleton_warning_after_filter(equal):
     data = np.array([[6, 2], [2, 6]])
     samples = [data, data if equal else [[6, 4], [2, 4]]]
-    fits = {(1, i): dict(bootstrap=s, U=[[0]], V=[[0], [0]]) for i, s in enumerate(samples)}
-    r = co.discover(data, seed=5, initialization="flat", filter="relative", filter_multiplier=0,
+    fits = {(1, i): dict(bootstrap=s) for i, s in enumerate(samples)}
+    r = li.discover(data, seed=5, initialization="flat", filter="relative", filter_multiplier=0,
                     draws={"fits": fits}, **FAST)
     assert len(r.ranks[0].retained) == (2 if equal else 1)
     messages = [w for w in r.ranks[0].warnings if "by convention" in w]
@@ -312,9 +320,9 @@ def test_singleton_warning_after_filter(equal):
         assert len(messages) == 1 and "1 of 2" in messages[0]
 
 
-@pytest.mark.parametrize("capped", [1, 2])
+@pytest.mark.parametrize("capped", [2, 3])
 def test_selected_and_discarded_cap_warnings(capped, monkeypatch):
-    import cornetto.discovery as module
+    import libretto.discovery as module
     original = module.run_fit
 
     def fit(*args, **kwargs):
@@ -323,14 +331,15 @@ def test_selected_and_discarded_cap_warnings(capped, monkeypatch):
         return result
 
     monkeypatch.setattr(module, "run_fit", fit)
-    r = co.discover([[1, 1], [2, 3]], max_rank=2, replicates=1, seed=42, max_iter=3)
-    assert r.rank == 2
+    r = li.discover([[1, 1, 4], [2, 3, 1]], min_rank=2, max_rank=3, replicates=1,
+                    seed=42, max_iter=3)
+    assert r.rank in (2, 3)
     cap, = [w for w in r.warnings if "reached the iteration cap" in w]
     assert f"rank {capped}" in cap and ("selected consensus" in cap) == (capped == r.rank)
 
 
 def test_reference_population_count():
-    from cornetto.selection import consistency
+    from libretto.selection import consistency
     population = np.eye(2)
     for n in (49, 51):
         with pytest.raises(ValueError, match="reference"):
@@ -345,12 +354,12 @@ def test_reference_population_count():
 
 
 def test_prepare_once_per_population(monkeypatch):
-    import cornetto.discovery as module
+    import libretto.discovery as module
     calls = []
     original = module.fingerprint
     sampling = module.sampling_columns
-    x = co.Matrix([[3, 3], [1, 1]])
-    digest = co.fingerprint(x)
+    x = li.Matrix([[3, 3], [1, 1]])
+    digest = li.fingerprint(x)
 
     def count(matrix):
         value = original(matrix)
@@ -369,12 +378,12 @@ def test_prepare_once_per_population(monkeypatch):
     monkeypatch.setattr(module, "fingerprint", count)
     monkeypatch.setattr(module, "burdens", totals)
     monkeypatch.setattr(module, "sampling_columns", columns)
-    for discover in (co.discover, co.discover_cohort):
+    for discover in (li.discover, li.discover_cohort):
         calls.clear()
         discover(x, seed=0, max_rank=2, replicates=3, max_iter=2)
         assert calls.count("identity") == calls.count("burden") == calls.count("sampling") == 1
     calls.clear()
-    fit = co.fit(x, 1, seed=0, max_iter=2)
+    fit = li.fit(x, 1, seed=0, max_iter=2)
     assert fit.diagnostics.Y_id == fit.diagnostics.X_id == digest
     assert calls.count("identity") == calls.count("burden") == 1
     assert "sampling" not in calls

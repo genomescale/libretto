@@ -3,7 +3,7 @@ import ast
 from pathlib import Path
 from symtable import symtable
 
-import cornetto
+import libretto
 
 
 def _jit(decorator):
@@ -15,7 +15,7 @@ def _jit(decorator):
 def test_cached_kernels_keep_helpers_and_constants_in_the_same_file():
     # An imported helper or constant can change while an unchanged caller
     # continues loading its previous compiled code, even after a restart.
-    for path in Path(cornetto.__file__).parent.glob("*.py"):
+    for path in Path(libretto.__file__).parent.glob("*.py"):
         source = path.read_text(encoding="utf-8")
         module = symtable(source, str(path), "exec")
         imports = {s.get_name() for s in module.get_symbols() if s.is_imported()}

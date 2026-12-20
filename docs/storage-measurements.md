@@ -1,36 +1,43 @@
-# Two-pass storage measurements
+# Historical two-pass storage measurements
 
-These measurements use the controlled cohort in the companion Libretto
-`tests/test_tandem.py` fixture. It has four original specimens, a removed
-specimen at offset 1, two tested ranks and two replicates in each pass.
-Each bundle therefore needs eight observed fit records. Calibration uses
-the identity catalog, grid `[0.001]`, cleanup disabled and seed `2⁶³ + 1`.
-The discovery inputs use the fixture's supplied fits and references.
-Rediscovery in calibration uses fresh draws.
+These measurements cover the format 2 bundles tested on 17 December 2026.
+**Discovery** refers to Libretto's predecessor, before pooled rank-one
+fits, repeated starts, medoid restarts and integrated catalog analysis.
+**NNLS calibration** refers to the separate catalog program formerly
+distributed under the Libretto name. Libretto 0.4.16 uses
+[format 3](files.md) and sparse KL matching and refitting. The historical
+sizes and timings below apply only to the earlier programs.
+
+Both programs used the same four-specimen test cohort. Screening removed
+the specimen at offset 1. Each of the two passes tested two ranks with
+two replicates each, giving eight observed fit records. Discovery used
+the fixture's supplied fits and references. Calibration used the identity
+catalog, grid `[0.001]`, cleanup disabled and seed `2⁶³ + 1`. It drew fresh
+replicates for rediscovery.
 
 | Bundle | Bytes before | Bytes after | Load before (ms) | Load after (ms) |
 |---|---:|---:|---:|---:|
-| Cornetto cohort | 117,594 | 26,306 | 4.60 | 1.89 |
-| Cornetto cohort with detailed fits | 165,737 | 57,682 | 7.70 | 4.79 |
-| Libretto cohort calibration | 291,518 | 46,647 | 7.57 | 2.27 |
+| Discovery | 117,594 | 26,306 | 4.60 | 1.89 |
+| Discovery with detailed fits | 165,737 | 57,682 | 7.70 | 4.79 |
+| NNLS calibration | 291,518 | 46,647 | 7.57 | 2.27 |
 
 Each byte count includes all regular files in a fresh bundle, including the
 manifest, TSV tables and JSON sidecars. The format 2 diagnostics occupy
-21,695 bytes for Cornetto and 43,451 bytes for Libretto. Detailed fits add
+21,695 bytes for discovery and 43,451 bytes for NNLS calibration. Detailed fits add
 numerical arrays and result fields while the replicate decisions stay in
 the same place. Calibrating a detailed discovery produced the same size
 as calibrating its ordinary counterpart.
 
-For load timings, call the producer's `load(path)` 20 times per batch and
-report the median time per call across five batches. Each call verifies
-the bundle and reopens all numerical arrays. The timings use warm local
-storage on arm64 macOS with Python 3.12.2 and NumPy 2.5.5 on 17 December
-2026. Other verification and reporting changes landed during measurement.
+The load timings give the median time per call across five batches of
+20 calls to each producer's `load(path)`. Each call verified the bundle
+and reopened all numerical arrays. The benchmarks used warm local storage
+on arm64 macOS with Python 3.12.2 and NumPy 2.5.5. Other verification and
+reporting changes landed during measurement.
 File sizes and timing ratios are observations of this small example.
 
-The structural check is independent of timing. In both format 2 bundles,
-enumerating the observed records by experiment, pass, rank and replicate
-gives eight distinct keys, each present once. The tests also exercise
-reloading a complete initial calibration with a separately verified
-cleaned subset whose original matrix digest is unavailable. The subset
-retains its limited verification scope.
+In both programs' format 2 bundles, enumerating the observed records by
+experiment, pass, rank and replicate gave eight distinct keys, each
+present once. The calibration tests also reloaded a complete initial
+calibration with a separately verified cleaned subset whose original
+matrix digest was unavailable. The subset retained its limited
+verification scope.

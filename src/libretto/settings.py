@@ -9,12 +9,16 @@ from numbers import Integral, Real
 
 import numpy as np
 
-from intermezzo.data import Record, has_mask
+from .data import Record, has_mask, validate_seed
+
+MATCH_PENALTY = .01
+REFIT_PENALTY = .001
 
 
 CONVENTIONS = Record(
     generator="NumPy PCG64 SeedSequence",
-    streams="(0,rank,replicate), (1,) for references; restart per pass",
+    streams=("(0,rank,replicate), (2,rank,replicate,start), (1,) for references, "
+             "independent channel_seed for channel partitions, reset per pass"),
     sampling="multinomial over positive channels, first maximum moved last",
     ordering=("replicate then component, binary64 cross sums with exact comparison of "
               "ambiguous means, lexicographic smallest-member ties and alignment"),
@@ -109,14 +113,28 @@ _ARRAY_TYPES = {np.dtype(endian + kind).str for endian in "<>"
                 for kind in ("?", "i1", "i2", "i4", "i8", "u1", "u2", "u4", "u8", "f2", "f4", "f8")}
 
 
-def defaults() -> Record:
-    return Record(min_rank=1, max_rank=20, replicates=20, bootstrap=True,
+def defaults(*, catalog: bool = False) -> Record:
+    """Scientific defaults for discovery with or without a reference catalog.
+
+    Automatic cleanup resolves from the channel system when the data are read.
+    """
+    return Record(min_rank=1, max_rank=20, replicates=160, starts=4, max_medoids=4, bootstrap=True,
                   normalize=False, burden_multiplier=10., initialization="random",
                   embedding_dimension=None, max_iter=20000, min_iter=2000,
                   check_interval=10, tolerance=1e-8, filter="mad", filter_multiplier=5.,
-                  filter_alpha=.05, tail_percentile=90., consensus="hierarchical",
+                  filter_alpha=.05, tail_percentile=90., consensus="medoid" if catalog else "hierarchical",
                   mean_threshold=.7, min_threshold=.2, retention_threshold=.2,
-                  selection="consistency", selection_alpha=.05, gap_distance="cosine")
+                  selection="channel_minimum" if catalog else "consistency",
+                  selection_alpha=.05, gap_distance="cosine",
+                  channel_seed=0, match_penalty=MATCH_PENALTY, refit_penalty=REFIT_PENALTY,
+                  match_cleanup=None)
+
+
+def penalty_value(value, name):
+    if (isinstance(value, bool) or not isinstance(value, Real)
+            or not math.isfinite(value) or value <= 0):
+        raise ValueError(f"{name} must be finite and positive")
+    return float(value)
 
 
 def positive_int(value, name, minimum=1):
@@ -152,6 +170,8 @@ def draw_declarations(fits, references, settings, upper):
             raise ValueError(f"invalid supplied draw keys for fit ({k}, {r})")
         if "bootstrap" in keys and not settings.bootstrap:
             raise ValueError(f"supplied bootstrap for fit ({k}, {r}) while disabled")
+        if k == 1 and set(keys) - {"bootstrap"}:
+            raise ValueError("pooled rank one accepts only a bootstrap draw")
     seen.clear()
     for k in references:
         k = positive_int(k, "reference rank")
@@ -167,7 +187,13 @@ def validate_settings(settings: Mapping, n_samples: int, n_channels: int, *,
     if set(settings) != set(defaults()):
         raise ValueError(f"missing or unknown settings: {sorted(set(settings) ^ set(defaults()))}")
     s = dict(settings)
-    for key in ("min_rank", "max_rank", "replicates", "max_iter", "min_iter", "check_interval",
+    s["channel_seed"] = validate_seed(s["channel_seed"])
+    for key in ("match_penalty", "refit_penalty"):
+        s[key] = penalty_value(s[key], key)
+    if s["match_cleanup"] is not None and not isinstance(s["match_cleanup"], (bool, np.bool_)):
+        raise ValueError("match_cleanup must be boolean or None")
+    s["max_medoids"] = positive_int(s["max_medoids"], "max_medoids", 0)
+    for key in ("min_rank", "max_rank", "replicates", "starts", "max_iter", "min_iter", "check_interval",
                 "embedding_dimension"):
         if key == "embedding_dimension" and s[key] is None:
             continue
@@ -190,12 +216,14 @@ def validate_settings(settings: Mapping, n_samples: int, n_channels: int, *,
         s[key] = float(value)
     choices = dict(initialization=("random", "flat", "spa", "nndsvd", "nndsvda", "nndsvdar"),
                    filter=("mad", "relative", "distribution", None),
-                   consensus=("hierarchical", "first", "mst"),
-                   selection=("consistency", "improvement", "improvement_stable",
+                   consensus=("hierarchical", "first", "mst", "medoid"),
+                   selection=("channel_minimum", "consistency", "improvement", "improvement_stable",
                               "plateau", "plateau_stable"))
     for key, options in choices.items():
         if (s[key] is not None and not isinstance(s[key], str)) or s[key] not in options:
             raise ValueError(f"invalid {key}, expected one of {options}")
+    if s["selection"] == "channel_minimum" and n_channels < 2:
+        raise ValueError("channel_minimum requires at least two channels")
     metric = s["gap_distance"]
     if isinstance(metric, GapMetric) and not historical:
         if not callable(metric.function):

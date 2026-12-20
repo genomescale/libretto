@@ -6,9 +6,8 @@ from numbers import Integral
 import numpy as np
 from numba import njit
 
-from intermezzo.data import burdens, has_mask, matrix
-from intermezzo.numerics import nnls, project_many
-
+from .data import burdens, has_mask, matrix
+from .numerics import nnls, project_many
 from .settings import bootstrap_trials
 
 EPS = 2.0**-23
@@ -512,6 +511,10 @@ def _optimize(Z, totals, P, U, V, cap, minimum, interval, tolerance):
             if iteration >= minimum and change < tolerance and row_ok.all():
                 converged = True
                 break
+    # A cap between convergence checks still needs a current score when
+    # comparing starts. Do not turn this into a convergence check.
+    if iteration % interval:
+        checked = _objective(Z, P, A, U, V, tau, constant, ratios)
     return (A, a, b, tau, initial, checked, steps, row_ok, iteration, converged,
             recoveries, first)
 

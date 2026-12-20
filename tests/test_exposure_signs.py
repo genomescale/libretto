@@ -2,8 +2,8 @@
 import numpy as np
 import pytest
 
-import cornetto as co
-from cornetto.optimizer import project
+import libretto as li
+from libretto.optimizer import project
 
 
 def test_concentrated_signature_has_no_support_after_removal():
@@ -11,7 +11,7 @@ def test_concentrated_signature_has_no_support_after_removal():
     w = x[:, [0, -1]] / 1024
     draw = dict(P=w, U=np.zeros((2, 2)), V=np.zeros((4, 2)),
                 bootstrap=[[385] * 4, [639] * 4])
-    run = co.discover_cohort(
+    run = li.discover_cohort(
         x, min_rank=2, max_rank=2, replicates=1, seed=1, max_iter=2,
         min_iter=1, check_interval=1, burden_multiplier=None,
         draws={"initial": {"fits": {(2, 0): draw}}},

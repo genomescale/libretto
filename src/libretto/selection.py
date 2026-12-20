@@ -5,10 +5,12 @@ import math
 
 import numpy as np
 from numba import njit
+from scipy.cluster.hierarchy import ward
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import squareform
 from scipy.stats import mannwhitneyu
 
-from intermezzo.data import has_mask, numeric_array
-
+from .data import has_mask, numeric_array
 from .optimizer import project
 
 REFERENCE_COUNT = 50
@@ -333,15 +335,89 @@ def _cut(merges, k):
     return [sorted(members) for members in groups.values()]
 
 
-def _aligned(distance, k, method):
-    """Propagate optimal assignments from retained fit zero along a star or MST."""
+def _fit_distances(distance, k):
+    """Mean cosine costs of optimal one-to-one matches between whole fits."""
     count = len(distance) // k
-    if method == "first":
-        groups = [[j] for j in range(k)]
-        for i in range(1, count):
-            for group, column in zip(groups, _assignment(distance[:k, i*k:(i+1)*k]), strict=True):
+    costs = np.zeros((count, count))
+    for i in range(count):
+        for j in range(i + 1, count):
+            pair = distance[i*k:(i+1)*k, j*k:(j+1)*k]
+            # Only the scalar optimum matters here. Resolve column ties
+            # lexicographically when aligning to the winning fit below.
+            costs[i, j] = costs[j, i] = math.fsum(pair[linear_sum_assignment(pair)]) / k
+    return costs
+
+
+def _medoid(costs, group):
+    """Members are in replicate order, so the earliest wins a tie."""
+    return min(group, key=lambda i: math.fsum(costs[i, group]))
+
+
+def _ward_cuts(costs, limit):
+    """Yield one candidate per qualifying group count, skipping small branches."""
+    n = len(costs)
+    if n < 2 or limit < 2:
+        return
+    # Interpret the matched costs as squared dissimilarities. A constant
+    # off-diagonal shift makes them Euclidean without changing Ward's order.
+    means = costs.mean(axis=0)
+    gram = -.5 * (costs - means[None, :] - means[:, None] + means.mean())
+    shift = max(0., -2 * np.linalg.eigvalsh(gram)[0])
+    children = ward(np.sqrt(squareform(costs, checks=False) + shift))[:, :2].astype(int)
+    members = [[i] for i in range(n)]
+    for left, right in children:
+        members.append(sorted(members[left] + members[right]))
+
+    active = {len(members) - 1: members[-1]}
+    for parent in range(len(members) - 1, n - 1, -1):
+        if parent not in active:
+            continue
+        large = [i for i in children[parent - n] if 10 * len(members[i]) >= n]
+        # Keep a terminal group if both children are too small. A single
+        # qualifying child replaces its parent without consuming a split.
+        if large:
+            del active[parent]
+            for child in large:
+                active[child] = members[child]
+        if len(large) == 2:
+            yield list(active.values())
+            if len(active) == limit:
+                break
+
+
+def restart_medoids(profiles, limit=4):
+    """Choose restart indices within the retained, pre-restart fit population.
+
+    Score only groups of at least 10% of the original survivors. Any skipped
+    fits still receive all restart attempts and contribute to consensus.
+    """
+    if limit == 0:
+        return ()
+    n, _, k = profiles.shape
+    costs = _fit_distances(distances(np.concatenate(profiles, axis=1)), k)
+    groups = [list(range(n))]
+    best = -1.
+    for candidate in _ward_cuts(costs, limit):
+        scores = _silhouettes(costs, candidate)
+        score = np.average(scores, weights=list(map(len, candidate)))
+        if score >= .50 and score > best:
+            groups, best = candidate, score
+    groups.sort(key=lambda g: (-len(g), g[0]))
+    return tuple(_medoid(costs, group) for group in groups)
+
+
+def _aligned(distance, k, method):
+    """Propagate optimal assignments along a star or MST, in first-fit order."""
+    count = len(distance) // k
+    if method in ("first", "medoid"):
+        anchor = 0 if method == "first" else _medoid(_fit_distances(distance, k), range(count))
+        rows = distance[anchor*k:(anchor+1)*k]
+        groups = [[] for _ in range(k)]
+        for i in range(count):
+            columns = range(k) if i == anchor else _assignment(rows[:, i*k:(i+1)*k])
+            for group, column in zip(groups, columns, strict=True):
                 group.append(i*k + int(column))
-        return groups
+        return sorted(groups)
 
     matches = []
     for i in range(count):
@@ -385,8 +461,13 @@ def group_profiles(pooled, rank, method):
         groups = _cut(_hierarchy(D)[0], rank)
     else:
         groups = _aligned(D, rank, method)
+    return groups, _silhouettes(D, groups)
+
+
+def _silhouettes(D, groups):
+    """Group means, excluding any unassigned members from both distances."""
     means = np.stack([D[:, group].mean(axis=1) for group in groups], axis=1)
-    scores = np.zeros(rank)
+    scores = np.zeros(len(groups))
     for j, members in enumerate(groups):
         size = len(members)
         if size == 1:
@@ -397,7 +478,7 @@ def group_profiles(pooled, rank, method):
         denominator = np.maximum(a, b)
         scores[j] = np.divide(b-a, denominator, where=denominator > 0,
                               out=np.zeros(size)).mean()
-    return groups, scores
+    return scores
 
 
 def gap_size(profiles, kmax):
@@ -468,8 +549,8 @@ def stability(scores, supports, fraction, settings):
 
 
 def summarize_rank(X, rank, fits, settings, rng, kmax, *, search=True, references=None,
-                   reference_map=map):
-    retained, filter_evidence = retain(fits, settings)
+                   reference_map=map, screened=None):
+    retained, filter_evidence = retain(fits, settings) if screened is None else screened
     pooled = np.concatenate([fits[i]["W"] for i in retained], axis=1)
     groups, scores = group_profiles(pooled, rank, settings["consensus"])
     supports = np.array([len(group) for group in groups])
@@ -511,6 +592,16 @@ def select_rank(ranks, settings, n_samples, *, adjacent=None):
     decision = dict(tested_ranks=grid, stable_ranks=sorted(stable), consistent_ranks=None,
                     adjacent=[], rule=rule, fallback=None, boundary=None, specimen_limit=None,
                     selected_rank=lower, warnings=[])
+    if rule == "channel_minimum":
+        # One loss per specimen, already averaged over paired channel splits.
+        # Choose by totals before rounding or division. The grid is ascending.
+        losses = np.stack([r["channel_loss"] for r in ranks])
+        totals = losses.sum(axis=1)
+        if losses.shape != (len(grid), n_samples) or not np.isfinite(totals).all():
+            raise ValueError("invalid held-out channel losses")
+        decision["channel_deviance"] = tuple(totals / n_samples)
+        decision["selected_rank"] = grid[int(totals.argmin())]
+        return _boundary(decision, lower, upper, n_samples)
     if len(grid) == 1:
         return decision
     improvement, plateau = set(), set()
@@ -542,6 +633,13 @@ def select_rank(ranks, settings, n_samples, *, adjacent=None):
             break
     if level:
         decision["warnings"].append(f"{rule} used fallback {level}")
+    return _boundary(decision, lower, upper, n_samples)
+
+
+def _boundary(decision, lower, upper, n_samples):
+    if lower == upper:
+        return decision
+    selected = decision["selected_rank"]
     if selected == upper:
         decision.update(boundary="upper", specimen_limit=(upper == n_samples))
     elif selected == lower and lower > 1:

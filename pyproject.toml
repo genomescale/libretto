@@ -3,18 +3,21 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cornetto"
-version = "0.1.0"
-description = "Correlation-aware de novo mutational signature discovery"
+name = "libretto"
+version = "0.4.16"
+description = "Correlation-aware mutational signature discovery, sparse KL matching and refitting"
 requires-python = ">=3.11"
 readme = "README.md"
-dependencies = ["intermezzo>=0.1,<0.2", "numpy>=1.26", "scipy>=1.13", "numba>=0.60", "threadpoolctl>=3"]
+dependencies = ["numpy>=1.26", "scipy>=1.13", "numba>=0.60", "threadpoolctl>=3"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
 
+[project.urls]
+Source = "https://github.com/genomescale/libretto"
+
 [project.scripts]
-cornetto = "cornetto.cli:main"
+libretto = "libretto.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

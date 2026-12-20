@@ -8,14 +8,14 @@ import math
 import numpy as np
 from numpy.typing import ArrayLike
 
-from intermezzo.data import Matrix, Record, burdens, fingerprint, has_mask, labels, matrix, validate_seed
-from intermezzo.numerics import SOLVER
-
+from .data import Matrix, Record, burdens, fingerprint, has_mask, labels, matrix, validate_seed
+from .numerics import SOLVER
 from . import provenance
+from ._kl import _GAP
 from .screening import (_component, _proposals, _removals, _trace, screen_parameters,
                         survivor_offsets)
 from .selection import gap_choice, gap_size, retain, select_rank, stability
-from .settings import (CONVENTIONS, bootstrap_trials, draw_declarations, positive_int,
+from .settings import (CONVENTIONS, bootstrap_trials, draw_declarations, penalty_value, positive_int,
                        rank_grid, validate_settings)
 
 
@@ -60,13 +60,15 @@ def _check_errors(samples, total, n, name="reconstruction"):
              f"inconsistent total {name} error")
 
 
-def _check_fit_errors(fit, settings, n):
+def _check_fit_errors(fit, settings, n, *, pooled=False):
     _require(type(fit.converged) is bool and type(fit.iterations) is int
-             and 1 <= fit.iterations <= settings.max_iter, "invalid replicate iterations or convergence")
+             and 0 <= fit.iterations <= settings.max_iter, "invalid replicate iterations or convergence")
     _require(type(fit.internal_error) in (int, float) and 0 <= fit.internal_error < math.inf,
              "invalid internal error")
-    if fit.converged:
-        _require(settings.tolerance > 0 and fit.iterations >= settings.min_iter
+    if pooled:
+        _require(fit.converged and fit.iterations == 0, "invalid pooled rank one fit")
+    elif fit.converged:
+        _require(settings.tolerance > 0 and fit.iterations >= max(settings.min_iter, 1)
                  and fit.iterations % settings.check_interval == 0, "invalid stopping iteration")
     else:
         _require(fit.iterations == settings.max_iter, "incomplete replicate")
@@ -137,6 +139,103 @@ def _probability(p):
     return type(p) in (int, float) and 0 <= p <= 1
 
 
+def _check_panel(panel, references):
+    labels(panel, len(panel), "panel")
+    _require(panel and panel == tuple(name for name in references if name in panel),
+             "empty, unknown or out-of-order panel")
+
+
+def _check_catalog(d):
+    _require(d.completed is True and d.operation in ("match", "refit")
+             and d.producer.package == __package__, "catalog operation")
+    for axis, named in (("channels", "row_named"), ("references", "reference_named"),
+                        ("targets", "target_named")):
+        names = d[axis]
+        labels(names, len(names), axis)
+        _require(names and type(d[named]) is bool, f"invalid {axis}")
+    _require(all(isinstance(key, str) and len(key) == 64 for key in (d.catalog_id, d.target_id)),
+             "missing catalog or target identity")
+    n = len(d.targets)
+    if d.positions is not None:
+        labels(d.positions, n, "target positions")
+        _require(all(type(i) is int and i >= 0 for i in d.positions), "target positions")
+    _check_panel(d.panel, d.references)
+    penalty_value(d.penalty, "penalty")
+    _require(type(d.cleanup) is bool and (not d.cleanup or
+             (d.operation == "match" and len(d.channels) == 96 and d.channel_system in (None, "SBS96"))),
+             "cleanup convention")
+    _require(len(d.totals) == len(d.fits) == n, "catalog target count")
+    for total, fit in zip(d.totals, d.fits):
+        _require(type(total) in (int, float) and 0 <= total < math.inf, "catalog target mass")
+        if total == 0:
+            _require(d.operation == "refit" and fit is None, "empty target")
+            continue
+        _require(0 <= fit.kl <= fit.objective < math.inf and 0 <= fit.gap <= _GAP
+                 and (fit.final_kl is None or 0 <= fit.final_kl < math.inf), "KL fit")
+        positive_int(fit.visits, "KL visits")
+        if fit.removed:
+            _require(d.cleanup, "unexpected cleanup")
+            _check_panel(fit.removed, d.references)
+        else:
+            _require(fit.kl == fit.final_kl, "unexpected change in KL")
+
+
+def _check_weights(result, d):
+    _require(result.diagnostics == d and all(result[key] == d[key] for key in d),
+             "inconsistent catalog diagnostics")
+    matching = d.operation == "match"
+    w = result.B if matching else result.fractions
+    raw = result.raw_B if matching else w
+    nc = len(d.references)
+    for a in (w, result.raw_B if matching else result.E):
+        _require(isinstance(a, np.ndarray) and a.dtype == np.float64 and not has_mask(a)
+                 and a.shape == (nc, len(d.targets)) and np.isfinite(a).all() and (a >= 0).all(),
+                 "catalog weights")
+    active = tuple(name for name, used in zip(d.references, w.any(axis=1)) if used)
+    if matching:
+        _require(active == d.panel, "catalog match panel")
+    else:
+        _require(set(active) <= set(d.panel)
+                 and np.array_equal(result.E, w * np.asarray(d.totals, dtype=float)),
+                 "catalog exposures")
+    for j, fit in enumerate(d.fits):
+        if fit is None:
+            _require(not w[:, j].any(), "nonzero exposure for empty target")
+            continue
+        _require(math.isclose(raw[:, j].sum(), 1., rel_tol=1e-12)
+                 and fit.objective == fit.kl + d.penalty * np.count_nonzero(raw[:, j]),
+                 "inconsistent sparse KL objective or mass")
+        if fit.removed:
+            removed = [d.references.index(label) for label in fit.removed]
+            _require((raw[removed, j] > 0).all() and not w[removed, j].any()
+                     and not ((w[:, j] > 0) & (raw[:, j] == 0)).any()
+                     and math.isclose(w[:, j].sum(), float(fit.final_kl is not None), rel_tol=1e-12),
+                     "inconsistent cleanup")
+        elif matching:
+            _require(np.array_equal(raw[:, j], w[:, j]), "unexpected cleanup")
+
+
+def _check_starts(row, settings):
+    medoids = row.restart_medoids
+    maximum = settings.max_medoids if row.rank > 1 else 0
+    _require(bool(medoids) == bool(maximum) and len(set(medoids)) == len(medoids) <= maximum
+             and all(type(m) is int and m in row.retained for m in medoids), "restart medoids")
+    starts = settings.starts if row.rank > 1 else 0
+    for fit in row.replicates:
+        with _at(f"replicate {fit.replicate}"):
+            count = len(medoids) if fit.replicate in row.retained else 0
+            initial, restarts = fit.start_objectives, fit.restart_objectives
+            _require(len(initial) == starts and len(restarts) == count and
+                     all(type(v) in (int, float) and math.isfinite(v) for v in (*initial, *restarts)),
+                     "start or restart objectives")
+            source = None
+            if restarts and max(restarts) > max(initial):
+                source = medoids[restarts.index(max(restarts))]
+            _require(type(fit.restart_from) is type(source) and fit.restart_from == source
+                     and (source is not None or fit.screen_error == fit.total_error),
+                     "restart winner or screening error")
+
+
 def _check_rank(row, settings, n, tested):
     _check_components(row.components, row.rank)
     dimension = positive_int(row.embedding_dimension, "embedding dimension")
@@ -146,7 +245,7 @@ def _check_rank(row, settings, n, tested):
     for index, fit in enumerate(row.replicates):
         with _at(f"replicate {index}"):
             _require(type(fit.replicate) is int and fit.replicate == index, "replicate index")
-            _check_fit_errors(fit, settings, n)
+            _check_fit_errors(fit, settings, n, pooled=row.rank == 1)
     evidence = row.filter_evidence
     probabilities = None
     if settings.filter == "distribution" and settings.replicates > 1:
@@ -154,10 +253,12 @@ def _check_rank(row, settings, n, tested):
         _require(type(evidence.reference) is int and len(probabilities) == settings.replicates
                  and all(len(pair) == 2 and all(map(_probability, pair)) for pair in probabilities),
                  "filter probabilities")
-    retained, expected = retain(row.replicates, settings, probabilities=probabilities)
+    before = [dict(total_error=fit.screen_error) for fit in row.replicates]
+    retained, expected = retain(before, settings, probabilities=probabilities)
     _require(type(evidence.applied) is bool and evidence == Record(expected), "filter evidence")
     _require(all(type(i) is int for i in row.retained) and row.retained == tuple(retained),
              "retained replicates")
+    _check_starts(row, settings)
     _require(type(row.converged) is type(row.retained_converged) is int
              and row.converged == sum(f.converged for f in row.replicates)
              and row.retained_converged == sum(row.replicates[i].converged for i in retained),
@@ -200,7 +301,7 @@ def _check_rank(row, settings, n, tested):
 
 
 def _check_controls(d):
-    _require(d.producer.package == "cornetto" and isinstance(d.producer.version, str)
+    _require(d.producer.package == __package__ and isinstance(d.producer.version, str)
              and d.producer.version, "unsupported producer")
     for key, value in CONVENTIONS.items():
         _require(d[key] == value, f"unsupported {key} convention")
@@ -259,11 +360,36 @@ def _check_pass(d, history):
     for group in (d.selection.tested_ranks, d.selection.stable_ranks, d.selection.consistent_ranks):
         _require(group is None or all(type(k) is int for k in group), "selection rank indices")
     _check_components(d.components, d.rank)
+    channel = s.selection == "channel_minimum"
+    _require(("match" in d) == ("refit" in d) == channel, "catalog evidence")
+    if channel:
+        for key in ("match", "refit"):
+            item = d[key]
+            _check_catalog(item)
+            _require(item.operation == key and item.producer == d.producer
+                     and item.channels == d.channels and item.row_named == d.row_named
+                     and (not d.channel_system or item.channel_system == d.channel_system),
+                     "catalog provenance")
+        m, f = d.match, d.refit
+        _require(m.catalog_id == f.catalog_id and m.references == f.references
+                 and m.reference_named == f.reference_named and m.channel_system == f.channel_system
+                 and m.panel == f.panel == d.ranks[d.rank - s.min_rank].panel,
+                 f"rank {d.rank}: inconsistent catalog or selected panel")
+        _require(m.target_id == d.W_id and m.targets == d.components and not m.target_named
+                 and m.penalty == s.match_penalty and m.cleanup is s.match_cleanup,
+                 "matching inputs")
+        _require(f.target_id == d.X_id and f.targets == d.specimens and f.target_named == d.col_named
+                 and (f.positions or tuple(range(n))) == d.positions
+                 and f.totals == d.burdens and f.penalty == s.refit_penalty,
+                 "refitting inputs")
     for row in d.ranks:
         with _at(f"rank {row.rank}"):
             _check_rank(row, s, n, tested)
+            if channel:
+                _check_panel(row.panel, d.match.references)
+                _vector(row.channel_loss, n, "channel loss")
     adjacent = d.selection.adjacent
-    _require(len(adjacent) == len(tested)-1
+    _require(len(adjacent) == (0 if channel else len(tested)-1)
              and all(type(a.lower) is type(a.upper) is int
                      and _probability(a.p) and _probability(a.tail) for a in adjacent),
              "selection probabilities")
@@ -296,6 +422,9 @@ def _passes(source):
                     _require(d[field] == source.initial[field], f"inconsistent cohort {field}")
             _check_pass(d, source.history)
     if len(passes) == 2:
+        if "match" in source.initial:
+            _require(source.initial.match.catalog_id == source.cleaned.match.catalog_id,
+                     "inconsistent cohort catalog")
         offsets = survivor_offsets(source.history)
         _require(source.cleaned.burdens == tuple(source.initial.burdens[i] for i in offsets),
                  "cleaned pass: inconsistent survivor burdens")
@@ -325,6 +454,10 @@ def _complete(result, d):
     h = Matrix(result.H, cols=d.specimens if d.col_named else None, positions=d.positions)
     _identity(w, d.W_id, "profiles")
     _identity(h, d.H_id, "exposures")
+    if "match" in d:
+        _require(result.panel == d.match.panel, "selected panel")
+        _check_weights(result.match, d.match)
+        _check_weights(result.refit, d.refit)
     return w, h
 
 
@@ -439,7 +572,7 @@ def _verify(X, discovery, W, diagnostics, H, pass_name, *, cohort):
         warnings = []
         if any(d.producer[k] != current[k] for k in ("version", "build", "libraries", "python")):
             warnings.append(Record(kind="version", observed=d.producer, executing=current,
-                                   message="Cornetto builds differ, numerical results may differ"))
+                                   message="Libretto builds differ, numerical results may differ"))
         observations[key] = Record(
             X=populations[key], W=w, pass_name=key, positions=d.positions, rank=d.rank,
             settings=d.settings, seed=d.seed, workers=d.workers, scope=scope,

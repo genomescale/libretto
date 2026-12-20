@@ -29,7 +29,7 @@ def benchmark(args):
     import numpy as np
     import scipy
 
-    from cornetto.discovery import discover
+    from libretto.discovery import discover
 
     counts, _ = problem(args.samples, args.rank)
 

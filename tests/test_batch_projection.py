@@ -6,8 +6,8 @@ from itertools import combinations
 import numpy as np
 import pytest
 
-from cornetto.optimizer import errors, project
-from intermezzo import numerics
+from libretto import numerics
+from libretto.optimizer import errors, project
 
 
 def _exact_supports(W, x):

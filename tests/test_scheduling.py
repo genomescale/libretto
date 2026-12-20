@@ -5,7 +5,7 @@ from threading import Event, current_thread
 import numpy as np
 import pytest
 
-import cornetto.discovery as discovery
+import libretto.discovery as discovery
 
 
 X = np.array([[3, 1, 3, 3], [1, 3, 1, 1], [2, 2, 3, 5]])
@@ -30,7 +30,7 @@ def test_one_rank_lookahead_reports_earliest_failure(monkeypatch, failure, expec
 
     def fit(x, rank, replicate, *args, **kwargs):
         if rank == 1 and failure == "summary":
-            return {}
+            return dict(total_error=0.)
         if (rank, replicate) == (1, 0):
             # The other worker completes (1, 1) and (2, 0) first.
             assert later_failed.wait(timeout=10), "rank 2 never ran"
@@ -42,6 +42,7 @@ def test_one_rank_lookahead_reports_earliest_failure(monkeypatch, failure, expec
 
     monkeypatch.setattr(discovery, "ThreadPoolExecutor", TrackingPool)
     monkeypatch.setattr(discovery, "run_fit", fit)
+    monkeypatch.setattr(discovery, "_pooled", lambda x, y, r: fit(x, 1, r))
     monkeypatch.setattr(discovery, "summarize_rank", summarize)
     with pytest.raises(ValueError, match=f"^{expected}$"):
         discovery.discover(X, workers=2, **OPTIONS)

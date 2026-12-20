@@ -4,11 +4,10 @@ import math
 
 import numpy as np
 
-from intermezzo.data import Record, has_mask, labels
-from intermezzo.storage import check_array
-
-from .verification import (_at, _check_components, _check_controls, _check_errors,
-                           _check_fit_errors, _check_screen, _complete, _passes, _require)
+from .data import Record, has_mask, labels
+from .storage import check_array
+from .verification import (_at, _check_catalog, _check_components, _check_controls, _check_errors,
+                           _check_fit_errors, _check_screen, _check_weights, _complete, _passes, _require)
 
 _FIT_FIELDS = ("operation", "rank", "channels", "specimens", "components", "seed", "warnings",
                "iterations", "converged", "internal_error", "total_error", "sample_errors",
@@ -17,6 +16,13 @@ _NUMERICAL = ("W", "H", "P", "A", "U", "V", "a", "b", "tau", "row_steps", "row_c
               "initial_objective", "last_checked_objective", "internal_sample_errors")
 _ISOLATED = (*_NUMERICAL, "replicate")
 _DETAILED = (*_NUMERICAL, "rank", "embedding_dimension")
+_POOLED = ("W", "H", "P", "A", "rank", "internal_sample_errors")
+
+
+def _catalog_payload(r):
+    if r.operation == "match":
+        return dict(B=r.B, raw_B=r.raw_B)
+    return dict(fractions=r.fractions)
 
 
 def pack_evidence(d):
@@ -25,12 +31,15 @@ def pack_evidence(d):
             if part is not None:
                 if part["history"] != d["history"] or part.pop("settings") != d["settings"]:
                     raise ValueError("inconsistent cohort history or settings")
+                part["history"] = "parent"
 
 
 def _evidence(d):
     """Check only facts available in standalone diagnostics."""
     if d.operation in ("cohort", "discover"):
         _passes(d)
+    elif d.operation in ("match", "refit"):
+        _check_catalog(d)
     elif d.operation == "fit":
         _check_controls(d)
         _check_components(d.components, d.rank)
@@ -50,7 +59,7 @@ def _evidence(d):
                  "fit embedding dimension")
         _check_fit_errors(d, d.settings, len(d.specimens))
     elif d.operation != "screen":
-        raise ValueError("unsupported Cornetto operation")
+        raise ValueError("unsupported Libretto operation")
 
 
 def read_evidence(d):
@@ -63,7 +72,9 @@ def read_evidence(d):
             if part is not None:
                 if "settings" in part:
                     raise ValueError(f"{name} pass repeats cohort settings")
-                passes[name] = Record(part, settings=d.settings)
+                if part.history != "parent":
+                    raise ValueError(f"{name} pass must reference cohort history")
+                passes[name] = Record(part, settings=d.settings, history=d.history)
         d = Record(d, **passes)
     _evidence(d)
     if d.operation == "cohort":
@@ -95,14 +106,16 @@ def _fit(row, evidence, channels, rank, specimens, dim):
     if not (totals > 0).all() or not np.array_equal(row.W, p / totals):
         raise ValueError("W differs from normalized P")
     _array(row, "A", (rank, specimens), nonnegative=True)
+    _array(row, "internal_sample_errors", (specimens,), nonnegative=True)
+    _check_errors(row.internal_sample_errors, evidence.internal_error, specimens, "internal")
+    if evidence.iterations == 0:
+        return
     _array(row, "U", (rank, dim))
     _array(row, "V", (specimens, dim))
     _array(row, "a", (rank,))
     _array(row, "b", (specimens,))
     _array(row, "row_steps", (rank+specimens,), np.int64, nonnegative=True)
     _array(row, "row_converged", (rank+specimens,), np.bool_)
-    _array(row, "internal_sample_errors", (specimens,), nonnegative=True)
-    _check_errors(row.internal_sample_errors, evidence.internal_error, specimens, "internal")
     _require(0 < row.tau < math.inf and math.isfinite(row.initial_objective)
              and math.isfinite(row.last_checked_objective), "fit variance or objective")
 
@@ -119,9 +132,13 @@ def _rank(row, evidence, d, detail):
     for fit, recorded in zip(row.fits, evidence.replicates, strict=True):
         with _at(f"replicate {recorded.replicate}"):
             _require(type(fit.rank) is int and fit.rank == rank, "detailed fit rank")
-            _require(type(fit.embedding_dimension) is int
-                     and fit.embedding_dimension == evidence.embedding_dimension,
-                     "detailed fit embedding dimension")
+            if recorded.iterations:
+                _require(type(fit.embedding_dimension) is int
+                         and fit.embedding_dimension == evidence.embedding_dimension,
+                         "detailed fit embedding dimension")
+                _require(fit.last_checked_objective == max((*recorded.start_objectives,
+                                                            *recorded.restart_objectives)),
+                         "winning objective")
             _fit(fit, recorded, channels, rank, n, evidence.embedding_dimension)
 
 
@@ -168,14 +185,21 @@ def _pass_payload(r, d, detail):
                 for fit, item in zip(rank.fits, recorded.replicates, strict=True):
                     with _at(f"replicate {item.replicate}"):
                         _same(fit, item, item)
-                        row["fits"].append({k: fit[k] for k in _DETAILED})
+                        fields = _DETAILED if item.iterations else _POOLED
+                        row["fits"].append({k: fit[k] for k in fields})
             rows.append(row)
-    return dict(ranks=rows)
+    state = dict(ranks=rows)
+    if "match" in d:
+        state.update(match=_catalog_payload(r.match), refit=_catalog_payload(r.refit))
+    return state
 
 
 def payload(r):
     d = r.diagnostics
     _evidence(d)
+    if d.operation in ("match", "refit"):
+        _check_weights(r, d)
+        return _catalog_payload(r)
     if r.operation == "cohort":
         _require((r.cleaned is None) == (d.cleaned is None), "inconsistent cleaned pass")
         _require(r.removed == d.history.removed and r.proposed == d.screen.proposed,
@@ -207,7 +231,9 @@ def payload(r):
 
 
 def _restore_pass(state, d, detail):
-    _fields(state, {"ranks"})
+    keys = ("match", "refit") if "match" in d else ()
+    _fields(state, {"ranks", *keys})
+    named = {key: _restore_catalog(state[key], d[key]) for key in keys}
     _require(len(state.ranks) == len(d.ranks), "rank count")
     ranks = []
     for row, evidence in zip(state.ranks, d.ranks, strict=True):
@@ -218,18 +244,31 @@ def _restore_pass(state, d, detail):
             if detail:
                 extra["fits"] = []
                 for fit, replicate in zip(row.fits, evidence.replicates, strict=True):
-                    _fields(fit, _DETAILED)
+                    _fields(fit, _DETAILED if replicate.iterations else _POOLED)
                     extra["fits"].append(Record(fit, **replicate))
             ranks.append(Record(evidence, **extra))
     result = Record(ranks[d.rank - d.settings.min_rank], operation=d.operation, ranks=ranks,
                     channels=d.channels, specimens=d.specimens, seed=d.seed, positions=d.positions,
                     pass_name=d.pass_name, selection=d.selection, warnings=d.warnings,
-                    diagnostics=d, settings=d.settings)
+                    diagnostics=d, settings=d.settings, **named)
     _complete(result, d)
     return result
 
 
+def _restore_catalog(state, d):
+    if d.operation == "match":
+        _fields(state, {"B", "raw_B"})
+        return Record(d, diagnostics=d, **state)
+    _fields(state, {"fractions"})
+    w = _array(state, "fractions", (len(d.references), len(d.targets)), nonnegative=True)
+    return Record(d, diagnostics=d, fractions=w, E=w * np.asarray(d.totals, dtype=float))
+
+
 def restore(state, d):
+    if d.operation in ("match", "refit"):
+        result = _restore_catalog(state, d)
+        _check_weights(result, d)
+        return result
     if d.operation == "cohort":
         _fields(state, {"initial", "cleaned"})
         if (state.cleaned is None) != (d.cleaned is None):

@@ -1,11 +1,13 @@
-# Checking NNLS support in Cornetto and Libretto
+# Checking NNLS support in Libretto
 
-Some operations use the signs of individual NNLS coefficients. For example,
-counting an exact zero as a positive exposure can change a Gini screen or a
-bootstrap assignment frequency. Both packages use
-[Intermezzo's scalar support check](https://github.com/genomescale/intermezzo/blob/main/src/intermezzo/numerics.py#L219-L272).
-It never thresholds an exposure.
-Score-only trial projections in Libretto can skip this check.
+The support of a nonnegative least squares (NNLS) solution is the set of
+profiles with positive exposure. Treating an exact zero as a small positive
+exposure can change which specimens the Gini screen flags. Libretto checks
+the signs of the de novo exposure estimates without applying a cutoff.
+Its [NNLS implementation](../src/libretto/numerics.py) includes the scalar
+support check derived from Intermezzo and runs independently of that
+package. Catalog matching and refitting use a
+[separate sparse KL solver](../src/libretto/_kl.py).
 
 ## When the ordinary solution is sufficient
 
@@ -36,13 +38,13 @@ Otherwise test whether the Gram matrix minus the required bound times the
 identity admits a Cholesky factorization. This is a numerical screen for
 ordinary binary64 arithmetic. An uncertain result invokes the exact solver.
 
-## Checking several Cornetto specimens together
+## Checking several specimens together
 
-For two or more profiles, Cornetto solves once per specimen in input order
+For two or more profiles, Libretto solves once per specimen in input order
 and shares the reconstruction and gradient products across specimens.
 Each active Gram matrix is a principal submatrix of the full profile Gram
 matrix. Its smallest eigenvalue is therefore at least the smallest eigenvalue
-of the full matrix. Cornetto estimates a common lower bound by subtracting
+of the full matrix. Libretto estimates a common lower bound by subtracting
 twice the scalar rounding margin from this full-matrix eigenvalue.
 
 The batch check requires active gradients within half their rounding
@@ -67,53 +69,53 @@ active coefficients and complementary slackness across the offered columns.
 The search starts with the SciPy support in offered order, drops trailing
 dependent columns, and retains the first independent feasible optimum that
 passes these checks. Known alternative supports are reported in the fit's
-warnings. They can yield the same reconstruction but a different first
-deletion, panel or screen. A cycle or unrepresentable positive coefficient
-raises an error.
+warnings. They can yield the same reconstruction but different exposure
+estimates and screening decisions. A cycle or unrepresentable positive
+coefficient raises an error.
 
 ## Measurements on 17 December 2026
 
-These observations predate Cornetto's batch check. They use Python 3.12.2,
-NumPy 2.5.5, SciPy 1.18.1 and Numba
-0.68.1 on arm64 macOS. From the paired workspace root, use the existing
-environment and the default settings.
+These measurements compare two versions of the NNLS support check in
+two historical workloads. **Discovery** used the single-start predecessor
+of Libretto, before the batch check and medoid restarts. **NNLS catalog**
+used a separate program previously distributed under the Libretto name.
+That program could skip support checks on trial projections used only for
+scoring. Its timings do not measure the sparse KL workflow in Libretto
+0.4.16. See [discovery performance](performance.md) for the current
+benchmark commands.
 
-```sh
-.venv/bin/python cornetto/benchmarks/benchmark.py
-.venv/bin/python libretto/benchmarks/benchmark.py
-```
+Both benchmarks used their default settings with Python 3.12.2, NumPy
+2.5.5, SciPy 1.18.1 and Numba 0.68.1 on arm64 macOS.
 
 | Workload | Before, seconds | After, seconds |
 |---|---:|---:|
-| Cornetto cold discovery, 128 specimens, rank 4, 8 replicates | 7.22 | 7.81 |
+| Discovery, cold, 128 specimens, rank 4, 8 replicates | 7.22 | 7.81 |
 | Of which Numba compilation | 6.85 | 7.42 |
-| Cornetto warm, 1 worker | 0.208 | 0.235 |
-| Cornetto warm, 2 workers | 0.125 | 0.151 |
-| Cornetto warm, 4 workers | 0.104 | 0.129 |
-| Libretto fit, 101 profiles | 0.582 | 0.586 |
-| Libretto match, 101 profiles | 0.281 | 0.282 |
-| Libretto refit, matched panel of 8, 6 specimens × 100 draws | 0.361 | 0.405 |
+| Discovery, warm, 1 worker | 0.208 | 0.235 |
+| Discovery, warm, 2 workers | 0.125 | 0.151 |
+| Discovery, warm, 4 workers | 0.104 | 0.129 |
+| NNLS catalog fit, 101 profiles | 0.582 | 0.586 |
+| NNLS catalog match, 101 profiles | 0.281 | 0.282 |
+| NNLS catalog refit, matched panel of 8, 6 specimens × 100 draws | 0.361 | 0.405 |
 | Same with retained draws | 0.373 | 0.377 |
 
-The Cornetto warm results are medians of three runs. Libretto times each
-operation once in a fresh process in its standard benchmark. Peak resident
-memory was 316 and 335 MiB for Cornetto, 148 and 149 MiB for Libretto refit
+Warm discovery results are medians of three runs. The NNLS catalog
+benchmark timed each operation once in a fresh process. Peak resident
+memory was 316 and 335 MiB for discovery, 148 and 149 MiB for NNLS refitting
 and 197 and 202 MiB with retained draws. Other changes to projection reuse
 and discovery landed during these measurements. Concurrent work also affects
 timing. The comparisons describe whole workloads.
 
-These timings isolate the implementation stage before the later changes
-to repeated-sample handling. Reusing fits of identical spectra changes the
-number of solver calls in low-burden resampling. See
-[Cornetto performance](performance.md) and the companion Libretto guide
-in `docs/performance.md` for subsequent measurements.
+These timings also predate the reuse of fits for identical spectra, which
+changes the number of solver calls in low-burden resampling.
 
-For the following medians, instrument the calls to `nnls` and `_refine` in
-each process and run each case once before three timed trials. Use the
-same benchmark inputs. For the direct 100-solve case, continue Libretto's
-generator after generating its six specimens. Draw 100 Dirichlet weight
-vectors with eight concentrations of 0.35, then 4,000 mutations per mixture
-of the first eight columns. Fit each against all 101 columns.
+For the following medians, each process recorded calls to `nnls` and
+`_refine` over three timed trials after one warm-up. Only the discovery
+row used the discovery benchmark. The direct projection case continued
+the NNLS catalog benchmark's random stream after generating six specimens.
+It drew 100 Dirichlet weight vectors with eight concentrations of 0.35,
+then 4,000 mutations per mixture of the first eight columns. Each spectrum
+was fitted against all 101 columns.
 
 | Case | Before / after, ms | Checked solves | Score-only solves after | Shifted Cholesky after | Exact solves before / after |
 |---|---:|---:|---:|---:|---:|
@@ -132,7 +134,7 @@ The 47 draws at (1, 1) plus the observed fit each require two refinements.
 The second signature was positive in **30 of 100** draws, down from 77.
 For the unpadded (1, 1) target at each of `d = 2⁻¹⁵, 2⁻²⁹, 2⁻⁴⁰`, all
 100 repeated projections refined, compared with zero originally. The same
-held for the three-channel nonzero-residual test in
-[Intermezzo's numerical suite](https://github.com/genomescale/intermezzo/blob/main/tests/test_numerics.py).
+held for the three-channel nonzero-residual test. Libretto retains both
+cases in its [numerical tests](../tests/test_libretto_numerics.py).
 Each batch of 100 small solves took about 5.3–5.6 ms after the change
 and 1 ms before.

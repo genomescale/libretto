@@ -1,7 +1,12 @@
 # Average-linkage comparisons
 
+These comparisons concern individual profiles. The separate
+[Ward tree](../libretto-clean-room-specification.md#restart-medoids)
+groups whole fits for restarts. The default catalog workflow uses the
+medoid alignment described below.
+
 Both hierarchical consensus and consistency use the same merge rule in
-[`_hierarchy`](../src/cornetto/selection.py). The inputs are the binary64
+[`_hierarchy`](../src/libretto/selection.py). The inputs are the binary64
 pairwise distances. The rule compares their mathematical means. It makes no
 claim about the precision of an upstream profile or cosine calculation.
 
@@ -9,7 +14,7 @@ For clusters A and B the mean is the sum of cross distances divided by
 `size(A) × size(B)`. Each cluster's key is its smallest original profile
 index. At equality the lexicographically first ordered pair of keys wins.
 Each merge counts separately. These rules apply to every observed and
-reference tree and agree with the [tie example](../cornetto-clean-room-specification.md#ties-in-grouping-and-alignment).
+reference tree and agree with the [tie example](../libretto-clean-room-specification.md#ties-in-grouping-and-alignment).
 
 ## Comparing nearly equal costs
 
@@ -48,7 +53,7 @@ This scratch space is used only for that comparison.
 ## Regression checks
 
 From the workspace root run
-`.venv/bin/python -m pytest -q cornetto/tests/test_linkage.py cornetto/tests/test_selection.py`.
+`.venv/bin/python -m pytest -q libretto/tests/test_linkage.py libretto/tests/test_selection.py`.
 The [direct oracle](../tests/test_linkage.py) revisits original pairs at
 each merge. It checks both one-step perturbations of a six-profile tie,
 discrete distances, a difference below the subnormal step and all 52 trees
@@ -58,15 +63,21 @@ estimated group count is 3 and discovery selects rank 1. The previous
 rounded recurrence selected rank 2. This demonstrates a possible decision
 change on controlled inputs. Its frequency in actual cohorts is unknown.
 
-## Optional alignment
+## Aligning consensus profiles
 
-For `first` and `mst` consensus, each row initially chooses its first
+For `medoid`, `first` and `mst` consensus, each row initially chooses its first
 minimum-cost column. If these columns are distinct, the assignment
 attains the sum of the row minima. Every optimum must attain every row
 minimum, so this choice is also lexicographically first. A column
 collision invokes the exact assignment solver. The `first` method applies
 each assignment directly to the first fit. The `mst` method retains
 exact edge weights and stops adding edges once the tree is connected.
+The `medoid` method computes the mean cost of a minimum assignment between
+each pair of surviving winners. The fit with the smallest sum of those
+costs supplies the rows for direct alignment, with ties going to the
+earliest replicate. Reorder the final groups by their member in the first
+retained replicate. The [medoid tests](../tests/test_medoid.py) check both
+anchor selection and group order.
 
 ## Warm measurements
 
@@ -99,7 +110,7 @@ from statistics import median
 from timeit import repeat
 import numpy as np
 from threadpoolctl import threadpool_limits
-from cornetto.selection import _hierarchy, consistency, distances
+from libretto.selection import _hierarchy, consistency, distances
 
 def warm_ms(f, n):
     f()
