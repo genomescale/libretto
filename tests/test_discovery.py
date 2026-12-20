@@ -7,31 +7,43 @@ from libretto.data import burdens
 from libretto.discovery import _prepare
 
 X = np.array([[3, 1, 3, 3], [1, 3, 1, 1]])
+CATALOG = np.array([[.8, .2], [.2, .8]])
 FAST = dict(max_iter=3, min_iter=2, check_interval=1, replicates=2, max_rank=2)
 
 
 def test_default_replicates_per_rank():
-    result = li.discover(X, seed=42, max_rank=2, max_iter=2)
+    result = li.discover(X, catalog=CATALOG, seed=42, max_rank=2, max_iter=2)
     assert li.defaults().replicates == result.settings.replicates == 160
     assert [len(rank.replicates) for rank in result.ranks] == [160, 160]
     assert li.defaults().starts == result.settings.starts == 4
     assert li.defaults().max_medoids == result.settings.max_medoids == 4
 
 
-def test_fixed_supplied():
+def test_fixed_rank_experiment():
     data = np.array([[6, 2], [2, 6]])
     samples = [data, [[6, 4], [2, 4]], [[7, 7], [1, 1]]]
     fits = {(1, r): dict(bootstrap=s) for r, s in enumerate(samples)}
-    result = li.discover(data, max_rank=1, initialization="flat", replicates=3, seed=0,
-                         max_iter=3, min_iter=2, check_interval=1, draws={"fits": fits}, detail=True)
+    result = li.discover(data, catalog=CATALOG, max_rank=1, replicates=3, seed=0,
+                         draws={"fits": fits}, detail=True)
     assert result.rank == 1 and tuple(result.retained) == (0, 1)
     assert result.converged == 3 and result.retained_converged == 2
     assert all(f.iterations == 0 and not f.start_objectives for f in result.fits)
-    assert result.selection.adjacent == () and result.selection.fallback is None
+    for fit in result.fits:
+        np.testing.assert_array_equal(fit.A, [[20., 20.]])
+    np.testing.assert_allclose([fit.total_error for fit in result.fits],
+                               [2.092992575058, 2.764105078379, 11.299413987606],
+                               rtol=0, atol=1e-10)
+    # Six times the median minus five times the smallest error.
+    boundary = 6 * 2.764105078379 - 5 * 2.092992575058
+    assert result.filter_evidence.boundary == pytest.approx(boundary, rel=0, abs=1.2e-9)
+    assert result.selection.rule == "channel_minimum" and result.selection.tested_ranks == (1,)
     np.testing.assert_allclose(result.W[:, 0], np.array([9, 7])/16, atol=1e-12)
     np.testing.assert_allclose(result.H[0], np.array([544, 480])/65, atol=1e-12)
     assert result.total_error == pytest.approx(2.252203763794, abs=1e-10)
-    assert result.stable and result.supports[0] == 2
+    assert result.stable and result.supports[0] == 2 and result.mean_silhouette == 1
+    np.testing.assert_allclose(result.match.B[:, 0], np.array([29, 19])/48, atol=1e-10)
+    np.testing.assert_allclose(result.refit.E, np.array([[22, 2], [2, 22]])/3, atol=1e-10)
+    assert result.selection.channel_deviance[0] == pytest.approx(8.7888983093)
 
 
 def test_isolated_fit_and_zero_target(tmp_path):
@@ -43,32 +55,39 @@ def test_isolated_fit_and_zero_target(tmp_path):
     np.testing.assert_array_equal(restored.A, fit.A)
     with pytest.raises(ValueError):
         li.fit(y, rank=1, X=li.Matrix([[1], [2]], ["A", "B"], ["1"]))
-    with pytest.raises(ValueError):
-        li.fit(y, rank=3, initialization="nndsvda")
 
 
 @pytest.mark.parametrize("bad", [True, 1., -1, 2**64])
 def test_bad_seeds(bad):
     with pytest.raises(ValueError):
-        li.discover(X, seed=bad)
+        li.discover(X, catalog=CATALOG, seed=bad)
 
 
 @pytest.mark.parametrize("kwargs", [
     dict(max_rank=True), dict(min_rank=5), dict(bootstrap=1), dict(embedding_dimension=0),
     dict(min_iter=-1), dict(tolerance=False), dict(workers=0), dict(burden_multiplier=0),
-    dict(initialization="nndsvd", max_rank=3), dict(filter_alpha=1.1),
-    dict(mean_threshold=-1.1), dict(selection="bogus"), dict(filter="none")])
+    dict(filter_multiplier=-1), dict(mean_threshold=-1.1)])
 def test_preflight(kwargs):
     with pytest.raises(ValueError):
-        li.discover(X, **kwargs)
+        li.discover(X, catalog=CATALOG, **kwargs)
 
 
-@pytest.mark.parametrize("key", ["filter", "initialization", "selection", "consensus", "gap_distance"])
-def test_scalar_settings_reject_array_membership(key):
-    choice = None if key == "filter" else li.defaults()[key]
-    for value in (np.array(choice), np.array([choice])):
-        with pytest.raises(ValueError, match=key):
-            li.discover(X, **FAST, **{key: value})
+@pytest.mark.parametrize("key,value", [
+    ("initialization", "random"),
+    ("selection", "channel_minimum"), ("selection_alpha", .05), ("gap_distance", "cosine"),
+    ("consensus", "medoid"), ("filter", "mad"), ("filter_alpha", .05), ("tail_percentile", 90.),
+])
+def test_removed_settings_are_rejected_even_at_their_former_defaults(key, value):
+    assert key not in li.defaults()
+    with pytest.raises(ValueError, match=f"unknown settings.*{key}"):
+        li.discover(X, catalog=CATALOG, **FAST, **{key: value})
+
+
+def test_no_initializer_setting_for_isolated_or_cohort_fits():
+    with pytest.raises(ValueError, match="initialization"):
+        li.fit(X, 2, initialization="random", max_iter=1)
+    with pytest.raises(ValueError, match="initialization"):
+        li.discover_cohort(X, catalog=CATALOG, initialization="flat", **FAST)
 
 
 def test_draw_containers_and_eligibility_before_scheduling(monkeypatch):
@@ -78,49 +97,34 @@ def test_draw_containers_and_eligibility_before_scheduling(monkeypatch):
         with pytest.raises(ValueError, match="draws"):
             li.fit(X, rank=1, draws=bad)
         with pytest.raises(ValueError, match="draws"):
-            li.discover_cohort(X, draws=bad, **FAST)
+            li.discover_cohort(X, catalog=CATALOG, draws=bad, **FAST)
         with pytest.raises(ValueError, match="draws"):
-            li.discover(X, draws=bad, **FAST)
+            li.discover(X, catalog=CATALOG, draws=bad, **FAST)
     for draws in [
-        {"initial": []}, {"cleaned": {"fits": []}}, {"initial": {"references": []}},
-        {"initial": {"references": {2: None}}}, {"initial": {"references": {True: []}}},
-        {"initial": {"references": {2: np.array(None)}}},
-        {"initial": {"references": {1: []}}}, {"initial": {"unknown": {}}},
+        {"initial": []}, {"cleaned": {"fits": []}}, {"initial": {"references": {}}},
+        {"initial": {"unknown": {}}},
     ]:
         with pytest.raises(ValueError):
-            li.discover_cohort(X, draws=draws, **FAST)
+            li.discover_cohort(X, catalog=CATALOG, draws=draws, **FAST)
     for fits in [
         {1: {}}, {(1,): {}}, {(1, 0): []}, {(1, 0): {"bad": []}},
         {(True, 0): {}}, {(1, False): {}}, {(1, 0.): {}}, {(1, 2): {}},
         {(3, 0): {}}, {(1, 0): {"bootstrap": X}},
     ]:
         with pytest.raises(ValueError):
-            li.discover(X, bootstrap=False, draws={"fits": fits}, **FAST)
-
-
-def test_reference_stream_consumed_once():
-    seen = []
-
-    def references():
-        for i in range(50):
-            seen.append(i)
-            yield np.full((2, 2), .5)
-
-    r = li.discover(X, seed=1, draws={"fits": {}, "references": {2: references()}},
-                    max_rank=2, replicates=1, max_iter=1)
-    assert seen == list(range(50))
-    assert r.diagnostics.supplied.references == (2,)
-    assert li.verify(X, discovery=r).scope == "full"
+            li.discover(X, catalog=CATALOG, bootstrap=False, draws={"fits": fits}, **FAST)
 
 
 def test_cli_rejects_invalid_fits_before_work(tmp_path, capsys):
     from libretto.cli import main
     x = tmp_path / "counts.tsv"
-    x.write_text("id\ts\na\t1\n")
+    x.write_text("id\ts\na\t1\nb\t1\n")
+    catalog = tmp_path / "catalog.tsv"
+    catalog.write_text("id\tA\na\t1\nb\t1\n")
     config = tmp_path / "config.json"
     config.write_text('{"draws":{"fits":[]}}')
     with pytest.raises(SystemExit) as err:
-        main(["discover", "--counts", str(x), "--settings", str(config),
+        main(["discover", "--counts", str(x), "--catalog", str(catalog), "--settings", str(config),
               "--output-dir", str(tmp_path / "bad")])
     assert err.value.code == 2 and "draws.fits" in capsys.readouterr().err
     assert not (tmp_path / "bad").exists()
@@ -132,15 +136,16 @@ def test_counts_and_exact_totals():
     assert burdens(x) == (2**53+1,)
     with pytest.raises(ValueError):
         li.Matrix([[2**53+1], [0.5]])
+    with pytest.raises(ValueError, match="trial count"):
+        li.discover([[2**63], [0]], catalog=CATALOG)
     with pytest.raises(ValueError):
-        li.discover([[2**63]])
-    with pytest.raises(ValueError):
-        li.discover(np.ma.array(X, mask=X == 1))
-    with pytest.raises(ValueError):
-        li.discover([[0, 1]])
-    with pytest.raises(ValueError):
-        li.discover_cohort([[0, 1]], bootstrap=False)
-    result = li.discover(np.ma.array([[0, 1]], mask=False), bootstrap=False, **FAST)
+        li.discover(np.ma.array(X, mask=X == 1), catalog=CATALOG)
+    counts = np.ma.array([[0, 1], [0, 1]], mask=False)
+    with pytest.raises(ValueError, match="positive burdens"):
+        li.discover(counts, catalog=CATALOG)
+    with pytest.raises(ValueError, match="positive burdens"):
+        li.discover_cohort(counts, catalog=CATALOG, bootstrap=False)
+    result = li.discover(counts, catalog=CATALOG, bootstrap=False, **FAST)
     assert result.H.shape[1] == 2 and not result.H[:, 0].any()
     assert result.selection.tested_ranks == (1, 2)
 
@@ -163,8 +168,8 @@ def test_typed_axes_and_zero_sign():
 @pytest.mark.parametrize("seed", [0, 2**63 + 1, 2**64-1, None])
 def test_worker_replay_and_diagnostics(seed, tmp_path):
     state = np.random.get_state()
-    first = li.discover(X, seed=seed, **FAST)
-    second = li.discover(X, seed=first.seed, workers=2, detail=True, **FAST)
+    first = li.discover(X, catalog=CATALOG, seed=seed, **FAST)
+    second = li.discover(X, catalog=CATALOG, seed=first.seed, workers=2, detail=True, **FAST)
     assert second.rank == first.rank and first.seed == second.diagnostics.seed
     assert first.diagnostics.seed_origin == ("generated" if seed is None else "explicit")
     np.testing.assert_equal(np.random.get_state(), state)
@@ -219,7 +224,7 @@ def test_no_second_pass_after_rejected_union(monkeypatch):
     import libretto.discovery as module
     monkeypatch.setattr(module, "_screen", lambda *args: li.screen(
         [[512]*3], [[500,1,1],[1,1,500]]).diagnostics)
-    result = li.discover_cohort([[512]*3], **FAST)
+    result = li.discover_cohort([[256]*3, [256]*3], catalog=CATALOG, **FAST)
     assert len(result.proposed) == 2 and not result.removed
     assert result.cleaned is None and result.final is result.initial
     assert result.diagnostics.screen.outcome == "fewer than two survivors"
@@ -229,12 +234,12 @@ def test_failed_cleaned_pass_not_replaced(monkeypatch):
     import libretto.discovery as module
     monkeypatch.setattr(module, "_screen", lambda *args: li.screen([[512]*3], [[500,1,1]]).diagnostics)
     with pytest.raises(ValueError, match="cleaned discovery failed"):
-        li.discover_cohort([[512]*3], min_rank=3, max_rank=3, replicates=1, max_iter=1)
+        li.discover_cohort([[256]*3, [256]*3], catalog=CATALOG, min_rank=3, max_rank=3, replicates=1, max_iter=1)
 
 
 def test_publication_error_and_retry(tmp_path, monkeypatch):
     from libretto import storage
-    r = li.discover(X, seed=1, **FAST)
+    r = li.discover(X, catalog=CATALOG, seed=1, **FAST)
     path = tmp_path / "output"
     def interrupt(*args):
         raise OSError("interrupted")
@@ -288,17 +293,19 @@ def test_singleton_warning_automatic_only(tmp_path, capsys):
 
     settings = dict(max_rank=2, replicates=1, seed=42, max_iter=200, min_iter=2)
     x = [[1, 1], [2, 3]]
-    r = li.discover(x, **settings)
+    r = li.discover(x, catalog=CATALOG, **settings)
     warnings = [w for w in r.warnings if "by convention" in w]
     assert len(warnings) == 2
     for k, msg in enumerate(warnings, 1):
         assert f"initial rank {k}" in msg and "1 of 1" in msg
-    assert r.ranks[1].optimal_groups is not None
-    for r in (li.discover(x, min_rank=2, **settings), li.discover([[1]], **settings)):
+    for r in (li.discover(x, catalog=CATALOG, min_rank=2, **settings),
+              li.discover([[1], [1]], catalog=CATALOG, **settings)):
         assert all("by convention" not in w for w in r.warnings)
     path = tmp_path/"counts.tsv"
     path.write_text("id\tx\ty\na\t1\t1\nb\t2\t3\n")
-    main(["discover", "--counts", str(path), "--output-dir", str(tmp_path/"run"),
+    catalog = tmp_path/"catalog.tsv"
+    catalog.write_text("id\tA\na\t1\nb\t1\n")
+    main(["discover", "--counts", str(path), "--catalog", str(catalog), "--output-dir", str(tmp_path/"run"),
           "--max-rank", "2", "--replicates", "1", "--seed", "42", "--max-iter", "3"])
     assert capsys.readouterr().err.count("by convention") == 2
     d = li.load_diagnostics(tmp_path/"run"/"diagnostics.json")
@@ -310,7 +317,7 @@ def test_singleton_warning_after_filter(equal):
     data = np.array([[6, 2], [2, 6]])
     samples = [data, data if equal else [[6, 4], [2, 4]]]
     fits = {(1, i): dict(bootstrap=s) for i, s in enumerate(samples)}
-    r = li.discover(data, seed=5, initialization="flat", filter="relative", filter_multiplier=0,
+    r = li.discover(data, catalog=CATALOG, seed=5, filter_multiplier=0,
                     draws={"fits": fits}, **FAST)
     assert len(r.ranks[0].retained) == (2 if equal else 1)
     messages = [w for w in r.ranks[0].warnings if "by convention" in w]
@@ -331,26 +338,11 @@ def test_selected_and_discarded_cap_warnings(capped, monkeypatch):
         return result
 
     monkeypatch.setattr(module, "run_fit", fit)
-    r = li.discover([[1, 1, 4], [2, 3, 1]], min_rank=2, max_rank=3, replicates=1,
+    r = li.discover([[1, 1, 4], [2, 3, 1]], catalog=CATALOG, min_rank=2, max_rank=3, replicates=1,
                     seed=42, max_iter=3)
     assert r.rank in (2, 3)
     cap, = [w for w in r.warnings if "reached the iteration cap" in w]
     assert f"rank {capped}" in cap and ("selected consensus" in cap) == (capped == r.rank)
-
-
-def test_reference_population_count():
-    from libretto.selection import consistency
-    population = np.eye(2)
-    for n in (49, 51):
-        with pytest.raises(ValueError, match="reference"):
-            consistency(population, "cosine", 2, None, [population]*n)
-    result = consistency(population, "cosine", 2, None, [population]*50)
-    np.testing.assert_array_equal(result["gap"], [0, 0])
-    # The two kinds of reference have D1 = 1/2 and 0 respectively.
-    refs = [population] * 25 + [np.array([[1., 1.], [0., 0.]])] * 25
-    result = consistency(population, "cosine", 2, None, refs)
-    np.testing.assert_array_equal(result["gap"], [-.25, 0.])
-    np.testing.assert_allclose(result["spread"], [.25 * np.sqrt(1 + 1/50), 0.], rtol=1e-14)
 
 
 def test_prepare_once_per_population(monkeypatch):
@@ -380,7 +372,7 @@ def test_prepare_once_per_population(monkeypatch):
     monkeypatch.setattr(module, "sampling_columns", columns)
     for discover in (li.discover, li.discover_cohort):
         calls.clear()
-        discover(x, seed=0, max_rank=2, replicates=3, max_iter=2)
+        discover(x, catalog=CATALOG, seed=0, max_rank=2, replicates=3, max_iter=2)
         assert calls.count("identity") == calls.count("burden") == calls.count("sampling") == 1
     calls.clear()
     fit = li.fit(x, 1, seed=0, max_iter=2)

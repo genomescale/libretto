@@ -9,6 +9,7 @@ import libretto as li
 from libretto.cli import main
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
+CATALOG = EXAMPLES / "catalog.tsv"
 
 
 @pytest.mark.parametrize("kind", ["file", "directory", "dangling link"])
@@ -21,7 +22,8 @@ def test_cli_rejects_occupied_output_before_reading_inputs(tmp_path, kind, capsy
     else:
         out.symlink_to(tmp_path / "absent")
     with pytest.raises(SystemExit) as exc:
-        main(["discover", "--counts", str(tmp_path / "missing.tsv"), "--output-dir", str(out)])
+        main(["discover", "--counts", str(tmp_path / "missing.tsv"), "--catalog", str(CATALOG),
+              "--output-dir", str(out)])
     assert exc.value.code == 2
     assert f"output exists: {out}" in capsys.readouterr().err
 
@@ -48,7 +50,8 @@ def test_cli_discovery_screen_cohort_fit(tmp_path):
         path = tmp_path / command
         main([command, "--counts", counts, "--output-dir", str(path), *args])
         return li.load(path)
-    fast = ("--settings", str(EXAMPLES / "short.json"), "--seed", "17", "--workers", "2")
+    fast = ("--catalog", str(CATALOG), "--settings", str(EXAMPLES / "short.json"),
+            "--seed", "17", "--workers", "2")
     single = cli("discover", *fast, "--no-bootstrap", "--burden-multiplier", "none")
     assert single.settings.bootstrap is False and single.settings.burden_multiplier is None
     result = cli("cohort", *fast)
@@ -78,7 +81,7 @@ def test_files_typed_positions(tmp_path):
 
 def test_verify_rejects_conflicting_history_and_axes():
     x = li.Matrix([[2,3],[2,1]], cols=("a","b"))
-    r = li.discover(x, max_rank=1, replicates=1, max_iter=2, seed=3)
+    r = li.discover(x, catalog=np.eye(2), max_rank=1, replicates=1, max_iter=2, seed=3)
     d = r.diagnostics
     h = li.Matrix(r.H, cols=("b","a"))
     for bad in (li.Record(d, col_named=False),
@@ -93,12 +96,13 @@ def test_verify_rejects_conflicting_history_and_axes():
     with pytest.raises(ValueError):
         li.verify(x, discovery=li.Record(r, H=r.H+.1))
     newer = li.Record(d, producer=li.Record(d.producer, version="0.1.1"))
-    assert li.verify(x, W=r.W, diagnostics=newer).warnings[0].kind == "version"
+    with pytest.raises(ValueError, match="catalog provenance"):
+        li.verify(x, W=r.W, diagnostics=newer)
 
 
 def test_verified_screen_completed():
     x = np.ones((2, 2))
-    d = li.discover_cohort(x, seed=10, max_rank=1, replicates=1, max_iter=1)
+    d = li.discover_cohort(x, catalog=np.eye(2), seed=10, max_rank=1, replicates=1, max_iter=1)
     for screen in (li.Record(d.diagnostics.screen, completed=False),
                    li.Record(d.diagnostics.screen, proposed=(li.Record(position=123),))):
         with pytest.raises(ValueError):
@@ -118,7 +122,7 @@ def test_nested_mask_and_logical_matrix_identity():
 
 def test_explicit_positional_training_axis_survives_export(tmp_path):
     x = li.Matrix([[3, 3, 3], [1, 1, 1]], positions=(0, 2, 3))
-    r = li.discover(x, max_rank=1, replicates=1, max_iter=2, seed=3)
+    r = li.discover(x, catalog=np.eye(2), max_rank=1, replicates=1, max_iter=2, seed=3)
     path = li.save(r, tmp_path/"discovery")
     h = li.read_matrix(path/"exposures.tsv")
     assert h.cols == (0, 2, 3) and not h.col_named
@@ -135,7 +139,8 @@ def test_cli_numeric_token_context(tmp_path, token, capsys):
     x = tmp_path / "input.tsv"
     x.write_text(f"id\tx\na\t{token}\nb\t1\n")
     with pytest.raises(SystemExit):
-        main(["discover", "--counts", str(x), "--output-dir", str(tmp_path/"bad")])
+        main(["discover", "--counts", str(x), "--catalog", str(CATALOG),
+              "--output-dir", str(tmp_path/"bad")])
     assert "input.tsv line 2 column 2" in capsys.readouterr().err
 
 
@@ -144,6 +149,7 @@ def test_cli_numeric_token_context(tmp_path, token, capsys):
 def test_cli_fractional_and_integral_observations(tmp_path, token, expected):
     x = tmp_path / "input.tsv"
     x.write_text(f"id\tx\na\t{token}\nb\t1\n")
-    main(["discover", "--counts", str(x), "--replicates", "1", "--max-iter", "2",
+    main(["discover", "--counts", str(x), "--catalog", str(CATALOG),
+          "--replicates", "1", "--max-iter", "2",
           "--output-dir", str(tmp_path/"good"), "--seed", "1"])
     assert li.load(tmp_path/"good").diagnostics.burdens == (expected,)

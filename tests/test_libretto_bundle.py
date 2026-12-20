@@ -1,4 +1,4 @@
-"""One authoritative copy of each discovery decision in format 3."""
+"""One authoritative copy of each discovery decision in format 4."""
 import hashlib
 import json
 
@@ -9,6 +9,7 @@ import libretto as li
 
 
 X = np.array([[6, 2], [2, 6]])
+CATALOG = np.array([[.8, .2], [.2, .8]])
 
 
 def _refresh(path, member, obj):
@@ -20,10 +21,10 @@ def _refresh(path, member, obj):
 
 
 def test_rank_evidence_and_detailed_fits(tmp_path):
-    result = li.discover(X, max_rank=2, replicates=2, max_iter=2, detail=True, seed=0)
+    result = li.discover(X, catalog=CATALOG, max_rank=2, replicates=2, max_iter=2, detail=True, seed=0)
     path = li.save(result, tmp_path / "analysis")
     evidence = json.loads((path / "diagnostics.json").read_text())
-    assert evidence["format"] == 3 and evidence["package"] == "libretto"
+    assert evidence["format"] == 4 and evidence["package"] == "libretto"
     data = (path / "result.json").read_text()
     assert '"diagnostics"' not in data and '"internal_error"' not in data
     assert (path / "diagnostics.json").read_text().count('"internal_error"') == 4
@@ -45,7 +46,7 @@ def test_rank_evidence_and_detailed_fits(tmp_path):
 
 
 def test_obsolete_formats_and_mixed_payloads(tmp_path):
-    run = li.discover(X, max_rank=1, replicates=1, max_iter=2, seed=42)
+    run = li.discover(X, catalog=CATALOG, max_rank=1, replicates=1, max_iter=2, seed=42)
     path = li.save(run, tmp_path / "saved")
     evidence = json.loads((path / "diagnostics.json").read_text())
     evidence.pop("format", None)
@@ -53,18 +54,37 @@ def test_obsolete_formats_and_mixed_payloads(tmp_path):
     old.write_text(json.dumps(evidence))
     with pytest.raises(ValueError):
         li.load_diagnostics(old)
-    _refresh(path, "diagnostics.json", dict(evidence, format=3, seed=0))
+    _refresh(path, "diagnostics.json", dict(evidence, format=4, seed=0))
     with pytest.raises(ValueError):
         li.load(path)
     manifest = json.loads((path / "manifest.json").read_text())
-    manifest["format"] = 2
+    manifest["format"] = 3
     (path / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="unsupported"):
         li.load(path)
 
 
+@pytest.mark.parametrize("operation", ["fit", "discover"])
+def test_saved_settings_reject_removed_initializer(tmp_path, operation):
+    if operation == "fit":
+        run = li.fit(X, 2, seed=1, max_iter=1)
+    else:
+        run = li.discover(X, catalog=CATALOG, max_rank=1, replicates=1, seed=1)
+    stale = li.Record(run.diagnostics, settings=dict(run.diagnostics.settings, initialization="random"))
+    with pytest.raises(ValueError, match="settings"):
+        li.save(li.Record(run, diagnostics=stale), tmp_path / "bad")
+    assert not (tmp_path / "bad").exists()
+    path = li.save(run, tmp_path / operation) / "diagnostics.json"
+    evidence = json.loads(path.read_text())
+    assert "initialization" not in evidence["settings"]
+    evidence["settings"]["initialization"] = "random"
+    path.write_text(json.dumps(evidence))
+    with pytest.raises(ValueError, match="settings"):
+        li.load_diagnostics(path)
+
+
 def test_missing_and_swapped_matrix_references(tmp_path):
-    result = li.discover(X, max_rank=2, replicates=2, max_iter=1, seed=0)
+    result = li.discover(X, catalog=CATALOG, max_rank=2, replicates=2, max_iter=1, seed=0)
     path = li.save(result, tmp_path / "discovery")
     data = json.loads((path / "result.json").read_text())
     chosen = data["ranks"][result.rank - 1]
@@ -79,7 +99,7 @@ def test_missing_and_swapped_matrix_references(tmp_path):
 
 
 def test_conflicting_discovery_views_fail_before_publication(tmp_path):
-    r = li.discover(X, seed=3, max_rank=2, replicates=2, max_iter=2, detail=True)
+    r = li.discover(X, catalog=CATALOG, seed=3, max_rank=2, replicates=2, max_iter=2, detail=True)
     first, second = r.ranks
     partial = li.Record({k: v for k, v in first.items() if k != "fits"})
     altered = li.Record(first.fits[0], W=np.zeros_like(first.W, dtype=int))
@@ -99,7 +119,7 @@ def test_conflicting_discovery_views_fail_before_publication(tmp_path):
 
 
 def test_detail_must_cover_the_same_ranks_and_replicates(tmp_path):
-    r = li.discover(X, max_rank=2, replicates=2, detail=True, seed=0, max_iter=2)
+    r = li.discover(X, catalog=CATALOG, max_rank=2, replicates=2, detail=True, seed=0, max_iter=2)
     path = li.save(r, tmp_path / "details")
     text = (path/"result.json").read_text()
     data = json.loads(text)
@@ -142,7 +162,7 @@ def test_isolated_normalization_and_square_substitution(tmp_path):
 
 
 def test_standalone_evidence_rejects_impossible_total(tmp_path):
-    r = li.discover(X, seed=0, max_rank=1, replicates=1, max_iter=1)
+    r = li.discover(X, catalog=CATALOG, seed=0, max_rank=1, replicates=1, max_iter=1)
     path = li.save(r, tmp_path / "standalone") / "diagnostics.json"
     data = json.loads(path.read_text())
     data["ranks"][0]["replicates"][0]["total_error"] = 1e120

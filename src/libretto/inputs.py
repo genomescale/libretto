@@ -7,14 +7,10 @@ import re
 import warnings
 
 from .data import Matrix
+from .settings import SBS96_CHANNELS
 from .storage import read_matrix, table_input
 
 
-SBS96_CHANNELS = tuple(
-    f"{left}[{change}]{right}"
-    for change in ("C>A", "C>G", "C>T", "T>A", "T>C", "T>G")
-    for left in "ACGT" for right in "ACGT"
-)
 _COMPLEMENT = str.maketrans("ACGT", "TGCA")
 _CONTEXT = re.compile(r"[ACGTNRYSWKMBDHV][CT][ACGTNRYSWKMBDHV]>[ACGT]")
 

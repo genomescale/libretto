@@ -21,7 +21,7 @@ import numpy as np
 
 from .data import Matrix, Record
 
-_FORMAT = 3
+_FORMAT = 4
 
 
 def _reject(text):

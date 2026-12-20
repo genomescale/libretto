@@ -14,16 +14,15 @@ def test_medoid_relabels_groups_in_first_fit_order():
                        [2, 1, 6, 2, 6, 5],
                        [2, 5, 5, 1, 1, 3]], dtype=float)
     pooled /= pooled.sum(axis=0)
-    assert group_profiles(pooled, 2, "first")[0] == [[0, 3, 4], [1, 2, 5]]
-    assert group_profiles(pooled, 2, "medoid")[0] == [[0, 3, 5], [1, 2, 4]]
+    assert group_profiles(pooled, 2)[0] == [[0, 3, 5], [1, 2, 4]]
 
 
 def test_medoid_tie_uses_first_fit_and_first_optimal_assignment():
     # Each pair shares one signature and has the same cost. The three
     # pairwise matches disagree, so the chosen anchor changes the groups.
     pooled = np.eye(3)[:, [0, 1, 1, 2, 2, 0]]
-    assert group_profiles(pooled, 2, "medoid")[0] == [[0, 3, 5], [1, 2, 4]]
-    groups, silhouettes = group_profiles(np.ones((3, 6)), 2, "medoid")
+    assert group_profiles(pooled, 2)[0] == [[0, 3, 5], [1, 2, 4]]
+    groups, silhouettes = group_profiles(np.ones((3, 6)), 2)
     assert groups == [[0, 2, 4], [1, 3, 5]]
     np.testing.assert_array_equal(silhouettes, [0., 0.])
 
@@ -32,7 +31,11 @@ def test_medoid_matches_exhaustive_permutations():
     rng = np.random.default_rng(78)
     for n, k in [(1, 4), (5, 1), (6, 3), (9, 4)]:
         pooled = rng.dirichlet(np.ones(8), size=n*k).T
-        costs = distances(pooled).reshape(n, k, n, k)
+        normalized = pooled / np.linalg.norm(pooled, axis=0)
+        costs = np.maximum(0., 1. - normalized.T @ normalized)
+        np.fill_diagonal(costs, 0.)
+        np.testing.assert_allclose(distances(pooled), costs, atol=1e-15)
+        costs = costs.reshape(n, k, n, k)
         matches = {}
         for i in range(n):
             for j in range(n):
@@ -40,7 +43,7 @@ def test_medoid_matches_exhaustive_permutations():
                                     for p in permutations(range(k)))
         anchor = min(range(n), key=lambda i: math.fsum(matches[i, j][0] for j in range(n)))
         expected = sorted([j*k + matches[anchor, j][1][r] for j in range(n)] for r in range(k))
-        assert group_profiles(pooled, k, "medoid")[0] == expected
+        assert group_profiles(pooled, k)[0] == expected
 
 
 def _bank(*sizes):
@@ -60,7 +63,7 @@ def test_three_small_outliers_do_not_veto_or_consume_a_ward_split():
     profiles[20:40, 2] *= .1
     assert restart_medoids(profiles, limit=2) == (0, 20)
     # The skipped fits remain regular contributors to the final consensus.
-    groups, _ = group_profiles(np.concatenate(profiles, axis=1), 2, "medoid")
+    groups, _ = group_profiles(np.concatenate(profiles, axis=1), 2)
     assert list(map(len, groups)) == [43, 43]
 
 

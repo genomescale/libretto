@@ -55,13 +55,16 @@ def test_catalog_discovery_and_settings(tmp_path, inputs, command, start_args, s
     out = tmp_path / command
     main([command, "--counts", counts, "--catalog", catalog, "--settings", str(config),
           "--seed", "42", "--channel-seed", "63", *start_args, "--max-medoids", "0",
+          "--embedding-dimension", "1",
           "--match-penalty", "0.02", "--refit-penalty", "0.002", "--no-match-cleanup",
           "--output-dir", str(out)])
     result = li.load(out)
     run = result.final if command == "cohort" else result
-    assert run.selection.rule == "channel_minimum" and run.settings.consensus == "medoid"
+    assert run.selection.rule == "channel_minimum"
     assert run.settings.starts == starts and run.settings.max_medoids == 0
+    assert run.settings.embedding_dimension == run.ranks[1].embedding_dimension == 1
     assert run.settings.channel_seed == 63 and run.settings.match_cleanup is False
+    assert run.selection.channel_partitions == 100
     assert run.settings.match_penalty == .02 and run.settings.refit_penalty == .002
     assert run.match.B.shape == (2, run.rank)
     assert run.refit.E.shape == (2, len(run.specimens))
@@ -81,14 +84,41 @@ def test_catalog_discovery_and_settings(tmp_path, inputs, command, start_args, s
         np.testing.assert_array_equal(table.values, values)
 
 
-def test_channel_selection_requires_a_catalog(tmp_path, inputs, capsys):
+@pytest.mark.parametrize("command", ["discover", "cohort"])
+def test_discovery_requires_a_catalog(tmp_path, inputs, command, capsys):
     _, _, counts = inputs
     out = tmp_path / "missing"
     with pytest.raises(SystemExit) as exc:
-        main(["discover", "--counts", counts, "--selection", "channel_minimum",
-              "--output-dir", str(out)])
-    assert exc.value.code == 2 and "requires a catalog" in capsys.readouterr().err
+        main([command, "--counts", counts, "--output-dir", str(out)])
+    assert exc.value.code == 2 and "required: --catalog" in capsys.readouterr().err
     assert not out.exists()
+
+
+@pytest.mark.parametrize("option", ["selection", "selection-alpha", "gap-distance", "consensus",
+                                    "filter", "filter-alpha", "tail-percentile"])
+def test_removed_cli_options_are_rejected(tmp_path, inputs, option, capsys):
+    catalog, _, counts = inputs
+    out = tmp_path / "retired"
+    with pytest.raises(SystemExit) as exc:
+        main(["discover", "--counts", counts, "--catalog", catalog, "--output-dir", str(out),
+              f"--{option}", "unused"])
+    assert exc.value.code == 2 and f"unrecognized arguments: --{option}" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("command", ["fit", "discover", "cohort"])
+def test_cli_rejects_initializer_flag_and_setting(tmp_path, inputs, command, capsys):
+    catalog, _, counts = inputs
+    out = tmp_path / command
+    args = ["--prepared", counts, "--rank", "2"] if command == "fit" else [
+        "--counts", counts, "--catalog", catalog]
+    config = tmp_path / "settings.json"
+    config.write_text('{"initialization": "random"}')
+    for option in (["--initialization", "random"], ["--settings", str(config)]):
+        with pytest.raises(SystemExit) as exc:
+            main([command, *args, "--output-dir", str(out), *option])
+        assert exc.value.code == 2 and "initialization" in capsys.readouterr().err
+        assert not out.exists()
 
 
 def test_refit_requires_the_same_catalog_and_a_match_operation(tmp_path, inputs, capsys):

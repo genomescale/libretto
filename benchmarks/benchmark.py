@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -13,14 +14,27 @@ import time
 
 
 def problem(samples, rank):
-    """Synthetic SBS96 counts and the state after the last multinomial draw."""
+    """Synthetic SBS96 counts, their generating catalog and the final RNG state."""
     import numpy as np
 
     rng = np.random.default_rng(73)
     signatures = rng.dirichlet(np.full(96, .5), size=rank).T
     weights = rng.dirichlet(np.ones(rank), size=samples)
     counts = np.stack([rng.multinomial(1000, signatures @ w) for w in weights], axis=1)
-    return counts, rng
+    return counts, signatures, rng
+
+
+def check_repeat(baseline, result):
+    """Check the same bootstrap decisions, profiles, predictions and exposures."""
+    import numpy as np
+
+    for name in ("retained", "restart_medoids", "groups", "panel"):
+        if baseline[name] != result[name]:
+            raise AssertionError(f"{name} changed across runs")
+    for name in ("W", "H", "sample_errors", "supports", "silhouettes", "channel_loss"):
+        np.testing.assert_array_equal(baseline[name], result[name])
+    np.testing.assert_array_equal(baseline.match.B, result.match.B)
+    np.testing.assert_array_equal(baseline.refit.E, result.refit.E)
 
 
 def benchmark(args):
@@ -31,11 +45,11 @@ def benchmark(args):
 
     from libretto.discovery import discover
 
-    counts, _ = problem(args.samples, args.rank)
+    counts, catalog, _ = problem(args.samples, args.rank)
 
     def run(workers):
         start = time.perf_counter()
-        result = discover(counts, min_rank=args.rank, max_rank=args.rank,
+        result = discover(counts, catalog=catalog, min_rank=args.rank, max_rank=args.rank,
                           replicates=args.replicates, seed=903, workers=workers,
                           min_iter=args.iterations, max_iter=args.iterations)
         return result, time.perf_counter() - start
@@ -50,15 +64,14 @@ def benchmark(args):
         for _ in range(args.repeats):
             result, duration = run(workers)
             durations.append(duration)
-            for name in ("W", "H", "sample_errors", "supports", "silhouettes"):
-                np.testing.assert_array_equal(baseline[name], result[name])
-            if (baseline.retained, baseline.groups) != (result.retained, result.groups):
-                raise AssertionError("replicate filtering or groups changed")
+            check_repeat(baseline, result)
         warm[str(workers)] = statistics.median(durations)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return dict(config=vars(args), platform=platform.platform(), python=platform.python_version(),
                 numpy=np.__version__, scipy=scipy.__version__, numba=numba.__version__,
-                cold_seconds=cold, jit_seconds=sum(timings), warm_seconds=warm,
+                channel_partitions=baseline.selection.channel_partitions,
+                panel_size=len(baseline.panel),
+                cold_seconds=cold, jit_seconds=math.fsum(timings), warm_seconds=warm,
                 speedup={n: warm["1"] / t for n, t in warm.items()},
                 process_peak_MiB=peak / (2**20 if sys.platform == "darwin" else 1024))
 

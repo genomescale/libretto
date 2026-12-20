@@ -138,16 +138,18 @@ All JSON sources reject repeated keys, including nested keys, before
 applying overrides. A saved `$mapping` also rejects repeated typed keys.
 Integer 1 and string "1" remain distinct.
 
-For catalog discovery, omit `selection` and `consensus` to use
-`channel_minimum` and `medoid`. The `catalog` is a matrix supplied via
-`--catalog`, separate from `--settings`. The standalone `match` and `refit`
-commands accept their settings directly on the command line.
+Both `discover` and `cohort` require `--catalog`, even for a single fixed
+rank. Supply the catalog separately from `--settings`. Each reference
+needs a positive column total. Together the references must cover every
+channel, and prediction requires at least two channels. The standalone
+`match` and `refit` commands accept their settings directly on the command
+line.
 
-## Result directory and format 3
+## Result directory and format 4
 
-Libretto 0.4.16 writes format 3. Files from earlier discovery or NNLS
-calibration packages are incompatible. Regenerate analyses from their
-input tables to use the current workflow.
+Libretto writes format 4. Older bundles are incompatible. To repeat a
+discovery, supply the original count table and a reference catalog.
+Check which settings still apply with `libretto defaults`.
 
 Libretto checks `--output-dir` before reading inputs or running an analysis.
 An existing file, directory or symbolic link, including a dangling link,
@@ -184,14 +186,17 @@ the axis identities.
 | `matches.tsv` | References × components | Final mixtures `match.B`. Any positive entry places its reference in the panel. |
 | `named_exposures.tsv` | References × specimens | Expected counts `refit.E` on the selected panel |
 | `fractions.tsv` | References × specimens | Estimated fractions of each observed burden, `refit.fractions` |
-| `channel_loss.tsv` | Tested ranks × specimens | Paired held-out Poisson deviance averaged over 20 channel partitions |
-| `rank_selection.tsv` | One row per tested rank | Selected rank, retained and converged counts and restart medoids. With a catalog, also mean channel deviance and panel size. |
+| `channel_loss.tsv` | Tested ranks × specimens | Paired held-out Poisson deviance averaged over 100 channel partitions |
+| `rank_selection.tsv` | One row per tested rank | Selection flag, how many replicates survived and how many of those converged, number of restart medoids, mean channel deviance and panel size. |
 
-The match, named exposure, fraction and channel loss tables require a catalog. All reference tables keep the
-full catalog order, including zero rows. Channel loss has one row per
+All reference tables keep the full catalog order, including zero rows.
+Channel loss has one row per
 rank even if two ranks gave identical panels. Average that row to recover
-the corresponding entry of `selection.channel_deviance`. The numerical
-result also records the panel at every rank and the winning
+the corresponding entry of `selection.channel_deviance`. Each pass records
+the number of paired splits in `selection.channel_partitions` and their seed
+in `settings.channel_seed`. Verification requires the recorded partition
+count to agree with the method. The numerical result also records the
+panel at every rank and the winning
 `match.panel` in catalog order.
 
 Standalone `fit` writes profiles and exposures. `match` writes both match
@@ -240,7 +245,7 @@ Publication and loading check the fields available at each stage, including
 numerical roles, axes and settings. They cannot recover missing observations
 or prove that a consistent rewritten history is genuine. Incompatible files
 and contradictory solver conventions fail. Older records with different
-solver descriptions may need regeneration even within format 3. During
+solver descriptions may need regeneration even within format 4. During
 discovery verification, compatible changes to the producer version, Python,
 platform or libraries can trigger a reproducibility warning.
 

@@ -35,7 +35,8 @@ def test_library_versions_are_reused_but_mappings_are_private(monkeypatch):
 
 
 def test_standalone_evidence_shares_cohort_history_and_checks_producer(tmp_path):
-    result = libretto.discover_cohort([[6, 2], [2, 6]], max_rank=1, replicates=1, max_iter=1, seed=0)
+    result = libretto.discover_cohort([[6, 2], [2, 6]], catalog=[[.8, .2], [.2, .8]],
+                                      max_rank=1, replicates=1, max_iter=1, seed=0)
     path = libretto.save(result, tmp_path / "cohort") / "diagnostics.json"
     evidence = json.loads(path.read_text())
     assert evidence["initial"]["history"] == "parent"

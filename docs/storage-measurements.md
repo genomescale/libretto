@@ -4,8 +4,8 @@ These measurements cover the format 2 bundles tested on 17 December 2026.
 **Discovery** refers to Libretto's predecessor, before pooled rank-one
 fits, repeated starts, medoid restarts and integrated catalog analysis.
 **NNLS calibration** refers to the separate catalog program formerly
-distributed under the Libretto name. Libretto 0.4.16 uses
-[format 3](files.md) and sparse KL matching and refitting. The historical
+distributed under the Libretto name. Libretto now uses
+[format 4](files.md) and sparse KL matching and refitting. The historical
 sizes and timings below apply only to the earlier programs.
 
 Both programs used the same four-specimen test cohort. Screening removed

@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from .data import Record, has_mask, labels
+from .settings import FIT_DEFAULTS, validate_fit_settings
 from .storage import check_array
 from .verification import (_at, _check_catalog, _check_components, _check_controls, _check_errors,
                            _check_fit_errors, _check_screen, _check_weights, _complete, _passes, _require)
@@ -42,6 +43,8 @@ def _evidence(d):
         _check_catalog(d)
     elif d.operation == "fit":
         _check_controls(d)
+        _require(d.settings.keys() == FIT_DEFAULTS.keys(), "isolated fit settings")
+        validate_fit_settings(dict(d.settings))
         _check_components(d.components, d.rank)
         labels(d.channels, len(d.channels), "channel")
         labels(d.specimens, len(d.specimens), "specimen")
@@ -188,10 +191,7 @@ def _pass_payload(r, d, detail):
                         fields = _DETAILED if item.iterations else _POOLED
                         row["fits"].append({k: fit[k] for k in fields})
             rows.append(row)
-    state = dict(ranks=rows)
-    if "match" in d:
-        state.update(match=_catalog_payload(r.match), refit=_catalog_payload(r.refit))
-    return state
+    return dict(ranks=rows, match=_catalog_payload(r.match), refit=_catalog_payload(r.refit))
 
 
 def payload(r):
@@ -231,9 +231,7 @@ def payload(r):
 
 
 def _restore_pass(state, d, detail):
-    keys = ("match", "refit") if "match" in d else ()
-    _fields(state, {"ranks", *keys})
-    named = {key: _restore_catalog(state[key], d[key]) for key in keys}
+    _fields(state, {"ranks", "match", "refit"})
     _require(len(state.ranks) == len(d.ranks), "rank count")
     ranks = []
     for row, evidence in zip(state.ranks, d.ranks, strict=True):
@@ -250,7 +248,8 @@ def _restore_pass(state, d, detail):
     result = Record(ranks[d.rank - d.settings.min_rank], operation=d.operation, ranks=ranks,
                     channels=d.channels, specimens=d.specimens, seed=d.seed, positions=d.positions,
                     pass_name=d.pass_name, selection=d.selection, warnings=d.warnings,
-                    diagnostics=d, settings=d.settings, **named)
+                    diagnostics=d, settings=d.settings, match=_restore_catalog(state.match, d.match),
+                    refit=_restore_catalog(state.refit, d.refit))
     _complete(result, d)
     return result
 

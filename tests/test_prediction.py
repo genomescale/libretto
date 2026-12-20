@@ -5,6 +5,7 @@ from scipy.special import xlogy
 
 from libretto import Matrix
 from libretto._prediction import scorer
+from libretto.settings import SBS96_CHANNELS
 
 
 def deviance(y, predicted):
@@ -18,12 +19,12 @@ def test_one_signature_uses_the_training_mle_in_both_directions(channels):
     score = scorer(Matrix(x), Matrix(profile), 17)
     rng = np.random.default_rng(17)
     expected = np.zeros(2)
-    for _ in range(20):
+    for _ in range(100):
         a, b = np.array_split(rng.permutation(channels), 2)
         for train, test in [(a, b), (b, a)]:
             exposure = x[train].sum(axis=0) / profile[train].sum()
             expected += deviance(x[test], profile[test] * exposure)
-    np.testing.assert_allclose(score((0,)), expected / 20, rtol=1e-12)
+    np.testing.assert_allclose(score((0,)), expected / 100, rtol=1e-12)
 
 
 def test_catalog_mass_and_mixed_labels():
@@ -36,8 +37,35 @@ def test_catalog_mass_and_mixed_labels():
     np.testing.assert_allclose(score(("A", 3)), expected, rtol=1e-12)
 
 
+def test_rounded_catalog_columns_are_normalized_before_splitting():
+    # Both column sums differ from one by less than a part per million.
+    # Training on a single row preserves any difference in their initial scale.
+    x = Matrix([[10, 18], [70, 5]])
+    c = np.array([[.9, .2], [.1, .8]]) * [1.0000005, .9999995]
+    loss = scorer(x, Matrix(c), 13)((0, 1))
+    scaled = scorer(x, Matrix(c * [2., .5]), 13)((0, 1))
+    np.testing.assert_array_equal(loss, scaled)
+
+
+@pytest.mark.parametrize("rows", [SBS96_CHANNELS, (-3, 2, 10, "10", "2")])
+def test_named_splits_follow_canonical_order_and_unnamed_stay_positional(rows):
+    rng = np.random.default_rng(43)
+    x = rng.integers(1, 100, (len(rows), 2))
+    c = rng.random((len(rows), 2))
+    expected = scorer(Matrix(x), Matrix(c), 28)((0, 1))
+    order = rng.permutation(len(rows))
+    names = tuple(rows[i] for i in order)
+    counts, catalog = Matrix(x[order], names), Matrix(c[order], names)
+    np.testing.assert_array_equal(scorer(counts, catalog, 28)((0, 1)), expected)
+    assert counts.rows == catalog.rows == names
+    positional = scorer(Matrix(x[order]), Matrix(c[order]), 28)((0, 1))
+    assert not np.allclose(positional, expected)
+    with pytest.raises(ValueError, match="aligned"):
+        scorer(counts, Matrix(c, rows), 28)
+
+
 def test_sbs96_benchmark_scores_and_cache_scope():
-    # Fixed scores from the 20-partition benchmark with 300 updates.
+    # Reference scores from fitting each of the 200 directions separately.
     i = np.arange(96)
     x = Matrix(np.stack((i % 13, i % 7), axis=1))
     c = np.stack((35 + i % 4, 35 + i % 3, 20 + i % 9), axis=1)
@@ -46,9 +74,9 @@ def test_sbs96_benchmark_scores_and_cache_scope():
     score = scorer(x, catalog, 63)
     loss = score(panel)
     assert not loss.flags.writeable and score(panel) is loss
-    np.testing.assert_allclose(loss, [300.27851429511963, 166.8033938594659], rtol=1e-12)
+    np.testing.assert_allclose(loss, [296.6812273563865, 168.320038372338], rtol=1e-12)
     np.testing.assert_allclose(scorer(x, catalog, 73)(panel),
-                               [292.26525765620823, 166.74288246604638], rtol=1e-12)
+                               [294.88508996780735, 168.3229165960403], rtol=1e-12)
     np.testing.assert_allclose(scorer(Matrix(2 * x.values), catalog, 63)(panel), 2 * loss,
                                rtol=1e-12)
 

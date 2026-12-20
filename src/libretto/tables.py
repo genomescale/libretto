@@ -32,20 +32,17 @@ def _pass_tables(r, path, prefix):
                 channel_system=d.get("channel_system"))
     write_table(path / (prefix + "exposures.tsv"), r.H, r.components, r.specimens,
                 axis="Component", row_named=False, col_named=d.col_named, positions=d.positions)
-    if "match" in r:
-        _catalog_tables(r.match, path, prefix)
-        _catalog_tables(r.refit, path, prefix, positions=d.positions)
-    if "selection" not in r:
+    if r.operation == "fit":
         return
-    header = ["Rank", "Selected", "Retained_Replicates", "Converged_Retained_Replicates", "Restart_Medoids"]
-    rows = [[row.rank, row.rank == r.rank, len(row.retained), row.retained_converged,
-             len(row.restart_medoids)] for row in r.ranks]
-    if r.selection.rule == "channel_minimum":
-        write_table(path / (prefix + "channel_loss.tsv"), (row.channel_loss for row in r.ranks),
-                    r.selection.tested_ranks, r.specimens, axis="Rank", col_named=d.col_named, positions=d.positions)
-        header.extend(["Channel_Deviance", "Panel_Size"])
-        for values, rank, loss in zip(rows, r.ranks, r.selection.channel_deviance, strict=True):
-            values.extend([loss, len(rank.panel)])
+    _catalog_tables(r.match, path, prefix)
+    _catalog_tables(r.refit, path, prefix, positions=d.positions)
+    write_table(path / (prefix + "channel_loss.tsv"), (row.channel_loss for row in r.ranks),
+                r.selection.tested_ranks, r.specimens, axis="Rank", col_named=d.col_named, positions=d.positions)
+    header = ["Rank", "Selected", "Retained_Replicates", "Converged_Retained_Replicates", "Restart_Medoids",
+              "Channel_Deviance", "Panel_Size"]
+    rows = ([row.rank, row.rank == r.rank, len(row.retained), row.retained_converged,
+             len(row.restart_medoids), loss, len(row.panel)]
+            for row, loss in zip(r.ranks, r.selection.channel_deviance, strict=True))
     _tsv(path / (prefix + "rank_selection.tsv"), header, rows)
 
 

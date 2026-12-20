@@ -5,13 +5,15 @@ import pytest
 import libretto as li
 
 X = np.array([[3, 1, 3, 3], [1, 3, 1, 1]])
+# K=1 initially matches the almost-flat reference. The two other references
+# jointly predict the withheld channels better. Both cleaned panels then tie.
+CATALOG = np.array([[.48, .75, .25], [.52, .25, .75]])
 KEEP = (0, 2, 3)
 ROOT = 2**63 + 1
 
 
 def experiment(x=X, *, last=False, change_cleaned=False):
-    """Use all eight supplied fits and both sets of references."""
-    z = np.array([1, 3, 5, 7]) / 8
+    """Use all eight supplied fits and the same catalog in both passes."""
     draws = {}
     for name, n in (("initial", 4), ("cleaned", 3)):
         fits = {}
@@ -26,8 +28,9 @@ def experiment(x=X, *, last=False, change_cleaned=False):
                 fits[rank, r] = dict(bootstrap=counts)
                 if rank > 1:
                     fits[rank, r].update(P=P, U=np.zeros((rank, rank)), V=np.zeros((n, rank)))
-        draws[name] = dict(fits=fits, references={2: [np.array([z, 1-z])] * 50})
-    return li.discover_cohort(X[:, [0, 2, 3, 1]] if last else x, draws=draws, seed=ROOT,
+        draws[name] = dict(fits=fits)
+    return li.discover_cohort(X[:, [0, 2, 3, 1]] if last else x, catalog=CATALOG,
+                              draws=draws, seed=ROOT, starts=1, max_medoids=0,
                               max_rank=2, replicates=2, min_iter=2, max_iter=3, check_interval=1)
 
 
@@ -46,11 +49,11 @@ def test_specification_two_pass(run, tmp_path):
         assert all(f.iterations == (0 if rank.rank == 1 else 2) and f.converged for rank in observed.ranks
                    for f in rank.replicates)
         assert all(rank.retained == (0, 1) for rank in observed.ranks)
-    rank = d.initial.ranks[1]
-    np.testing.assert_allclose(rank.dispersion, [.44021325, 0, 0, 0], atol=1e-7)
-    np.testing.assert_allclose(np.add(rank.gap, rank.dispersion),
-                               [.15627814, .03037881, .01518940, 0], atol=1e-7)
+    assert tuple(row.panel for row in d.initial.ranks) == ((0,), (1, 2))
+    np.testing.assert_allclose(d.initial.selection.channel_deviance, [4.7404320059, 4.3944491547])
+    np.testing.assert_allclose(d.cleaned.selection.channel_deviance, [0., 0.], atol=1e-14)
     np.testing.assert_allclose(result.initial.H, np.array([[66, 2, 66, 66], [2, 66, 2, 2]])/17)
+    np.testing.assert_array_equal(result.initial.refit.E, [[0, 0, 0, 0], [4, 0, 4, 4], [0, 4, 0, 0]])
     np.testing.assert_allclose(result.cleaned.W, [[.75], [.25]])
     np.testing.assert_allclose(result.cleaned.H, [[4, 4, 4]])
     both = li.verify_cohort(X, discovery=result)
@@ -63,27 +66,25 @@ def test_specification_two_pass(run, tmp_path):
         li.verify(X, discovery=result)
 
 
-def test_mad_and_explicit_selection():
+def test_mad_and_single_rank_selection():
     data = np.array([[6, 2], [2, 6]])
     samples = [data, [[6, 4], [2, 4]], [[7, 7], [1, 1]]]
     fits = {(1, i): dict(bootstrap=s) for i, s in enumerate(samples)}
-    r = li.discover(data, max_rank=1, initialization="flat", replicates=3, seed=0,
-                    max_iter=3, min_iter=2, check_interval=1, draws={"fits": fits})
+    r = li.discover(data, catalog=[[.8, .2], [.2, .8]], max_rank=1,
+                    replicates=3, seed=0, max_iter=3, min_iter=2, check_interval=1, draws={"fits": fits})
     assert li.verify(data, discovery=r).rank == 1
     d = r.diagnostics
-    for change in (dict(filter=None), dict(filter_multiplier=100)):
-        bad = li.Record(d, settings=li.Record(d.settings, **change))
-        with pytest.raises(ValueError, match="filter|retained"):
-            li.verify(data, W=r.W, diagnostics=bad)
-    for change in (dict(rule="plateau"), dict(fallback=0), dict(boundary="upper")):
+    bad = li.Record(d, settings=li.Record(d.settings, filter_multiplier=100))
+    with pytest.raises(ValueError, match="filter|retained"):
+        li.verify(data, W=r.W, diagnostics=bad)
+    for change in (dict(rule="unknown"), dict(channel_deviance=(0.,)), dict(boundary="upper")):
         bad = li.Record(d, selection=li.Record(d.selection, **change))
         with pytest.raises(ValueError, match="selection"):
             li.verify(data, W=r.W, diagnostics=bad)
 
 
-@pytest.mark.parametrize("method", ["mad", "relative", "distribution", None])
-def test_filter_evidence(method):
-    r = li.discover(X, seed=1, filter=method, max_rank=1, max_iter=3, replicates=3)
+def test_filter_evidence():
+    r = li.discover(X, catalog=CATALOG, seed=1, max_rank=1, max_iter=3, replicates=3)
     d, row = r.diagnostics, r.diagnostics.ranks[0]
     assert li.verify(X, discovery=r).rank == 1
     for changed in (li.Record(row, retained=tuple(reversed(row.retained))),
@@ -91,20 +92,13 @@ def test_filter_evidence(method):
                     li.Record(row, filter_evidence=li.Record(row.filter_evidence, applied="yes"))):
         with pytest.raises(ValueError):
             li.verify(X, diagnostics=li.Record(d, ranks=[changed]), W=r.W)
-    if method == "distribution":
-        p = row.filter_evidence.probabilities
-        for change in (dict(reference=10), dict(probabilities=[(2., 0.), *p[1:]]),
-                       dict(probabilities=[(.05, .2)] * 3), dict(probabilities=[(.2, .05)] * 3)):
-            changed = li.Record(row, filter_evidence=li.Record(row.filter_evidence, **change))
-            with pytest.raises(ValueError, match="filter|probabilit|retained"):
-                li.verify(X, diagnostics=li.Record(d, ranks=[changed]), W=r.W)
 
 
 @pytest.mark.parametrize("change", [
     dict(silhouettes=[np.nan, 1.]), dict(groups=((0, 1), (1, 2))),
     dict(supports=[3, 1]), dict(pooled_silhouette=.5), dict(mean_silhouette=.4),
     dict(min_silhouette=.2), dict(stable=False), dict(retained_fraction=.3),
-    dict(optimal_groups=1), dict(spread=[1.]), dict(retained_converged=1),
+    dict(channel_loss=[1.]), dict(channel_loss=[0., 0., 0., 0.]), dict(retained_converged=1),
     dict(embedding_dimension=5), dict(retained=[0]), dict(converged=1),
 ])
 def test_rank_evidence(run, change):
@@ -123,19 +117,16 @@ def test_stopping_and_alignment_evidence(run):
 
     # Covers the entire pooled population, but not one component from each fit.
     row = li.Record(d.ranks[1], groups=((0, 1), (2, 3)))
-    for method in ("first", "mst"):
-        bad = li.Record(d, settings=li.Record(d.settings, consensus=method), ranks=(d.ranks[0], row))
-        with pytest.raises(ValueError, match="alignment"):
-            li.verify(X, diagnostics=bad, W=run.initial.W, pass_name="initial")
+    bad = li.Record(d, ranks=(d.ranks[0], row))
+    with pytest.raises(ValueError, match="alignment"):
+        li.verify(X, diagnostics=bad, W=run.initial.W, pass_name="initial")
 
 
 def test_selection_summary(run):
     d = run.initial.diagnostics
-    adjacent = d.selection.adjacent[0]
-    for change in (dict(consistent_ranks=(1,)), dict(stable_ranks=()), dict(fallback=2),
-                   dict(specimen_limit=True), dict(adjacent=()),
-                   dict(adjacent=[li.Record(adjacent, lower=2)]),
-                   dict(adjacent=[li.Record(adjacent, tail=-.01)])):
+    for change in (dict(stable_ranks=()), dict(specimen_limit=True),
+                   dict(channel_deviance=(0., 1.)), dict(channel_partitions=1),
+                   dict(selected_rank=1), dict(rule="unknown")):
         bad = li.Record(d, selection=li.Record(d.selection, **change))
         with pytest.raises(ValueError):
             li.verify(X, diagnostics=bad, W=run.initial.W, pass_name="initial")
@@ -148,7 +139,8 @@ def test_verify_every_supplied_pass(run):
         swapped = li.Record(run[which], H=run[which].H + 1)
         with pytest.raises(ValueError, match="exposures"):
             li.verify(X, discovery=li.Record(run, **{which: swapped}), pass_name=other)
-        bad_burdens = li.Record(d[which], burdens=[5]*len(d[which].specimens))
+        totals = [5]*len(d[which].specimens)
+        bad_burdens = li.Record(d[which], burdens=totals, refit=li.Record(d[which].refit, totals=totals))
         with pytest.raises(ValueError, match="burden"):
             li.verify(X, W=run[other].W, diagnostics=li.Record(d, **{which: bad_burdens}),
                       pass_name=other)
@@ -157,6 +149,15 @@ def test_verify_every_supplied_pass(run):
             li.verify(X, discovery=li.Record(run, **{which: bad}), pass_name=other)
     with pytest.raises(ValueError, match="pass"):
         li.verify_cohort(X, discovery=li.Record(run, final=run.initial))
+
+
+def test_cleaned_pass_requires_the_same_catalog(run):
+    d = run.diagnostics
+    other = li.fingerprint(li.Matrix(CATALOG[:, ::-1]))
+    changed = li.Record(d.cleaned, match=li.Record(d.cleaned.match, catalog_id=other),
+                        refit=li.Record(d.cleaned.refit, catalog_id=other))
+    with pytest.raises(ValueError, match="inconsistent cohort catalog"):
+        li.verify(X, W=run.initial.W, diagnostics=li.Record(d, cleaned=changed), pass_name="initial")
 
 
 def test_changed_cleaned_draws_are_a_distinct_experiment(run):
@@ -244,7 +245,7 @@ def test_initial_positions_increasing():
     x = li.Matrix(X, positions=(2, 3, 1, 4))
     for func in (li.discover, li.discover_cohort):
         with pytest.raises(ValueError, match="positions"):
-            func(x, min_rank=1, max_rank=1, replicates=1, max_iter=1)
+            func(x, catalog=CATALOG, min_rank=1, max_rank=1, replicates=1, max_iter=1)
 
 
 def test_trailing_removal_still_requires_positions():
@@ -263,7 +264,7 @@ def test_trailing_removal_still_requires_positions():
 def test_equal_ratios_survive_standalone_trace_check(tmp_path):
     # Sequential binary64 accumulation can put a true zero Gini just below zero.
     x = np.tile([[3], [1]], (1, 5))
-    r = li.discover_cohort(x, max_rank=1, max_iter=1, replicates=1, seed=3)
+    r = li.discover_cohort(x, catalog=CATALOG, max_rank=1, max_iter=1, replicates=1, seed=3)
     d = li.load_diagnostics(li.save(r, tmp_path/"equal")/"diagnostics.json")
     assert d.screen.evidence[0].stop == "gate"
     assert li.verify(x, diagnostics=d, W=r.initial.W).scope == "full"
@@ -277,19 +278,9 @@ def test_cohort_header_conventions(run, key):
         li.verify(X, W=run.final.W, diagnostics=bad, pass_name="cleaned")
 
 
-def test_adapted_producer_does_not_recompute_probabilities(monkeypatch):
-    import libretto.selection as selection
-
-    r = li.discover(X, seed=2, max_rank=2, replicates=3, max_iter=2,
-                    filter="distribution", selection="plateau", tail_percentile=75)
-    d = li.Record(r.diagnostics, producer=li.Record(r.diagnostics.producer, version="another-build"))
-    monkeypatch.setattr(selection, "compare", lambda *args: pytest.fail("probabilities recomputed"))
-    assert li.verify(X, W=r.W, diagnostics=d).warnings[0].kind == "version"
-
-
 def test_named_single_pass_and_screen_with_source_positions(tmp_path):
     x = li.Matrix(X, cols=(2, "2", "Z", "B"), positions=(10, 20, 30, 40))
-    r = li.discover(x, seed=2, max_rank=1, max_iter=2, replicates=1)
+    r = li.discover(x, catalog=CATALOG, seed=2, max_rank=1, max_iter=2, replicates=1)
     path = li.save(r, tmp_path/"single")
     h = li.read_matrix(path/"exposures.tsv")
     assert h.cols == r.specimens and h.positions == x.positions
@@ -301,7 +292,7 @@ def test_named_single_pass_and_screen_with_source_positions(tmp_path):
 
 def test_typed_indices_and_control_flags(run):
     d = run.initial.diagnostics
-    for changed in (dict(selected_rank=True), dict(fallback=False),
+    for changed in (dict(selected_rank=True), dict(channel_partitions=True),
                     dict(specimen_limit=0), dict(tested_ranks=(True, 2))):
         with pytest.raises(ValueError):
             li.verify(X, diagnostics=li.Record(d, selection=li.Record(d.selection, **changed)),
@@ -313,8 +304,7 @@ def test_typed_indices_and_control_flags(run):
     dict(fits=((0, 0, ()),)), dict(fits=((2, 2, ("U",)),)),
     dict(fits=((2, 0, ("P",)), (2, 0, ("V",)))),
     dict(fits=((1, 0, ("P", "P")),)), dict(fits=((1, 1, ("p",)),)),
-    dict(references=(2, 2)), dict(references=(1,)), dict(references=(3,)),
-    dict(references=(True,)), dict(extra=()),
+    dict(references=()), dict(extra=()),
 ])
 def test_supplied_draw_declarations(run, change):
     d = run.initial.diagnostics
@@ -328,11 +318,9 @@ def test_bootstrap_declaration_and_eligibility(run):
     disabled = li.Record(d, settings=li.Record(d.settings, bootstrap=False))
     with pytest.raises(ValueError, match="bootstrap"):
         li.verify(X, W=run.initial.W, diagnostics=disabled, pass_name="initial")
-    fixed = li.discover(X, min_rank=2, max_rank=2, bootstrap=False, seed=1, max_iter=1, replicates=1)
+    fixed = li.discover(X, catalog=CATALOG, min_rank=2, max_rank=2, bootstrap=False,
+                        seed=1, max_iter=1, replicates=1)
     assert li.verify(X, discovery=fixed).rank == 2
-    bad = li.Record(fixed.diagnostics, supplied=dict(fits=(), references=(2,)))
-    with pytest.raises(ValueError, match="reference"):
-        li.verify(X, diagnostics=bad, W=fixed.W)
 
 
 @pytest.mark.parametrize("x, valid", [
@@ -340,7 +328,7 @@ def test_bootstrap_declaration_and_eligibility(run):
     ([[.1, 1], [.2, 1]], True),
 ])
 def test_recorded_bootstrap_trials(x, valid):
-    r = li.discover(x, bootstrap=False, seed=2, max_rank=1, replicates=1, max_iter=1)
+    r = li.discover(x, catalog=CATALOG, bootstrap=False, seed=2, max_rank=1, replicates=1, max_iter=1)
     assert li.verify(x, discovery=r).scope == "full"
     d = li.Record(r.diagnostics, settings=li.Record(r.settings, bootstrap=True))
     # Without supplied draws the marker cannot establish which mode ran.
@@ -384,12 +372,18 @@ def test_total_error_reduction_does_not_require_pairwise_identity():
 def test_incompatible_and_compatible_producers(run):
     r = run.initial
     d = r.diagnostics
+
+    def produced_by(**changes):
+        producer = li.Record(d.producer, **changes)
+        return li.Record(d, producer=producer, match=li.Record(d.match, producer=producer),
+                         refit=li.Record(d.refit, producer=producer))
+
     for key in ("arithmetic", "solver"):
-        altered = li.Record(d, producer=li.Record(d.producer, **{key: "unknown"}))
+        altered = produced_by(**{key: "unknown"})
         with pytest.raises(ValueError, match=key):
             li.verify(X, W=r.W, diagnostics=altered, pass_name="initial")
-    producer = li.Record(d.producer, python="another-build")
-    checked = li.verify(X, W=r.W, diagnostics=li.Record(d, producer=producer), pass_name="initial")
+    altered = produced_by(python="another-build")
+    checked = li.verify(X, W=r.W, diagnostics=altered, pass_name="initial")
     warning, = checked.warnings
-    assert warning.kind == "version" and warning.observed == producer
+    assert warning.kind == "version" and warning.observed == altered.producer
     assert warning.executing.python == d.producer.python

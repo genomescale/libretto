@@ -110,54 +110,12 @@ def prepare(X, settings, rng, *, observed_burdens=None, trials=None, draws=None,
     return Y
 
 
-def initialize_profiles(Z, rank, method, rng, draws):
-    f, n = Z.shape
+def initialize_profiles(n_channels, rank, rng, draws):
+    """Draw uniform simplex profiles unless replaying a fit or restarting from a medoid."""
     if "P" in draws:
-        P = _draw(draws, "P", (f, rank))
-    elif method == "random":
-        P = rng.dirichlet(np.ones(f), size=rank).T.copy()
-    elif method == "flat":
-        P = np.full((f, rank), 1.0 / f)
-    elif method == "spa":
-        normalized = Z / Z.sum(axis=0)
-        residual = normalized.copy()
-        indices = []
-        for _ in range(rank):
-            norms = np.sum(residual * residual, axis=0)
-            idx = int(np.argmax(norms))
-            indices.append(idx)
-            v = residual[:, idx]
-            if norms[idx] > 2.0**-52:
-                residual -= np.outer(v, (v @ residual) / norms[idx])
-            else:
-                residual[:, idx] = 0.0
-        P = normalized[:, indices].copy()
-    elif method in ("nndsvd", "nndsvda", "nndsvdar"):
-        if rank > min(f, n):
-            raise ValueError("rank exceeds NNDSVD dimensions")
-        left, singular, right = np.linalg.svd(Z.T, full_matrices=False)
-        P = np.zeros((f, rank))
-        P[:, 0] = np.sqrt(singular[0]) * np.abs(right[0])
-        for k in range(1, rank):
-            x, y = left[:, k], right[k]
-            if x[np.argmax(np.abs(x))] < 0:
-                x, y = -x, -y
-            best = 0.0
-            for sign in (1, -1):
-                p, q = np.maximum(sign * x, 0), np.maximum(sign * y, 0)
-                q_norm = np.linalg.norm(q)
-                product = np.linalg.norm(p) * q_norm
-                if product >= best and singular[k] * product > 0:
-                    P[:, k] = np.sqrt(singular[k] * product) * q / q_norm
-                    best = product
-        P[P < 1e-6] = 0.0
-        missing = P == 0
-        if method == "nndsvda":
-            P[missing] = Z.mean()
-        elif method == "nndsvdar":
-            P[missing] = Z.mean() * np.abs(rng.standard_normal(missing.sum())) / 100
+        P = _draw(draws, "P", (n_channels, rank))
     else:
-        raise ValueError(f"unknown initialization {method}")
+        P = rng.dirichlet(np.ones(n_channels), size=rank).T.copy()
     totals = P.sum(axis=0)
     if np.any(P < 0) or np.any(totals <= 0) or not np.isfinite(totals).all():
         raise ArithmeticError("invalid or empty starting profile")
@@ -616,7 +574,7 @@ def run_fit(X, rank, replicate, settings, rng, *, prepared=None, observed_burden
     if not np.isfinite(optimizer_totals).all():
         raise ArithmeticError("nonfinite floored totals")
     dim = settings["embedding_dimension"] or rank
-    P = initialize_profiles(Z, rank, settings["initialization"], rng, draws)
+    P = initialize_profiles(Z.shape[0], rank, rng, draws)
     U = _draw(draws, "U", (rank, dim)) if "U" in draws else rng.standard_normal((rank, dim))
     shape = (Z.shape[1], dim)
     V = _draw(draws, "V", shape) if "V" in draws else rng.standard_normal(shape)

@@ -4,11 +4,31 @@ from functools import cache
 import numpy as np
 from scipy.special import kl_div
 
+from .catalog import normalized_profiles
 from .data import Matrix
+from .settings import CHANNEL_PARTITIONS, SBS96_CHANNELS
+
+
+def _label_order(label):
+    return isinstance(label, str), label
+
+
+def _prediction_rows(counts, catalog):
+    """Keep random splits tied to channel names without changing discovery order."""
+    if counts.rows != catalog.rows or counts.row_named != catalog.row_named:
+        raise ValueError("channel prediction requires aligned catalog and count rows")
+    if counts.row_named:
+        indices = {key: i for i, key in enumerate(counts.rows)}
+        rows = (SBS96_CHANNELS if indices.keys() == set(SBS96_CHANNELS)
+                else tuple(sorted(counts.rows, key=_label_order)))
+        if rows != counts.rows:
+            order = [indices[key] for key in rows]
+            return counts.values[order], catalog.values[order]
+    return counts.values, catalog.values
 
 
 def scorer(counts: Matrix, catalog: Matrix, seed: int):
-    """Return a panel scorer sharing the same 20 partitions across all ranks.
+    """Return a panel scorer sharing the same partitions across all ranks.
 
     The temporary exposure fit sees only training channels. Each returned
     entry sums both directions of a split and averages across splits for one
@@ -17,40 +37,35 @@ def scorer(counts: Matrix, catalog: Matrix, seed: int):
     channels, specimens = counts.shape
     if channels < 2:
         raise ValueError("channel prediction requires at least two channels")
-    if counts.rows != catalog.rows or counts.row_named != catalog.row_named:
-        raise ValueError("channel prediction requires aligned catalog and count rows")
-
-    # Preserve the benchmark's initialization for rounded probability
-    # catalogs. Convert count-scale columns before splitting channels.
-    mass = catalog.values.sum(axis=0)
-    if not np.isfinite(mass).all() or (mass <= 0).any():
-        raise ValueError("catalog columns must have positive finite mass")
-    profiles = catalog.values / np.where(abs(mass - 1.) <= 1e-6, 1., mass)
+    x, c = _prediction_rows(counts, catalog)
+    profiles = normalized_profiles(c)
     indices = {key: i for i, key in enumerate(catalog.cols)}
     rng = np.random.Generator(np.random.PCG64(seed))
-    partitions = np.stack([rng.permutation(channels) for _ in range(20)])
+    partitions = np.stack([rng.permutation(channels) for _ in range(CHANNEL_PARTITIONS)])
     if channels % 2:
         left, right = np.array_split(partitions, 2, axis=1)
         directions = ((left, right), (right, left))
     else:
-        # Interleave each pair of directions in a single batch.
+        # Interleave the two directions of each partition.
         train = partitions.reshape(2 * len(partitions), channels // 2)
         directions = ((train, train[np.arange(len(train)) ^ 1]),)
-    batches = []
-    for train, test in directions:
-        observed = counts.values[train]
-        totals = observed.sum(axis=(1, 2))[:, None, None]
-        batches.append((train, test, observed, counts.values[test], totals))
+    # Keep only indices between panels so the specimen-sized arrays
+    # stay bounded as the number of partitions increases.
+    batch_size = 40
+    batches = [(train[i:i+batch_size], test[i:i+batch_size]) for train, test in directions
+               for i in range(0, len(train), batch_size)]
 
     @cache
     def score(panel: tuple[str | int, ...]) -> np.ndarray:
         if not panel or len(set(panel)) != len(panel) or any(key not in indices for key in panel):
             raise ValueError("expected a nonempty panel of distinct catalog references")
         # Keep the temporary fit order deterministic even for mixed label types.
-        ordered = sorted(panel, key=lambda key: (isinstance(key, str), key))
+        ordered = sorted(panel, key=_label_order)
         basis = profiles[:, [indices[key] for key in ordered]]
         loss = np.zeros(specimens)
-        for train, test, observed, held_out, totals in batches:
+        for train, test in batches:
+            observed = x[train]
+            totals = observed.sum(axis=(1, 2))[:, None, None]
             fit = np.ascontiguousarray(basis[train])
             denom = np.maximum(fit.sum(axis=1)[:, :, None], 1e-9)
             shape = len(train), len(panel), specimens
@@ -59,7 +74,8 @@ def scorer(counts: Matrix, catalog: Matrix, seed: int):
                 ratio = observed / np.maximum(fit @ h, 1e-9)
                 h *= (fit.transpose(0, 2, 1) @ ratio) / denom
             pred = np.maximum(basis[test] @ h, 1e-9)
-            loss += 2 * kl_div(held_out, pred).sum(axis=(0, 1)) / len(partitions)
+            loss += 2 * kl_div(x[test], pred).sum(axis=(0, 1))
+        loss /= len(partitions)
         if not np.isfinite(loss).all():
             raise ArithmeticError("nonfinite held-out channel deviance")
         # Cancellation at a perfect prediction can give tiny negative values.

@@ -14,7 +14,7 @@ from . import provenance
 from ._kl import _GAP
 from .screening import (_component, _proposals, _removals, _trace, screen_parameters,
                         survivor_offsets)
-from .selection import gap_choice, gap_size, retain, select_rank, stability
+from .selection import retain, select_rank, stability
 from .settings import (CONVENTIONS, bootstrap_trials, draw_declarations, penalty_value, positive_int,
                        rank_grid, validate_settings)
 
@@ -135,10 +135,6 @@ def _check_history(history):
                                                         if i in r.components), "flagging components")
 
 
-def _probability(p):
-    return type(p) in (int, float) and 0 <= p <= 1
-
-
 def _check_panel(panel, references):
     labels(panel, len(panel), "panel")
     _require(panel and panel == tuple(name for name in references if name in panel),
@@ -236,7 +232,7 @@ def _check_starts(row, settings):
                      "restart winner or screening error")
 
 
-def _check_rank(row, settings, n, tested):
+def _check_rank(row, settings, n):
     _check_components(row.components, row.rank)
     dimension = positive_int(row.embedding_dimension, "embedding dimension")
     _require(dimension == (settings.embedding_dimension or row.rank), "embedding dimension")
@@ -247,14 +243,8 @@ def _check_rank(row, settings, n, tested):
             _require(type(fit.replicate) is int and fit.replicate == index, "replicate index")
             _check_fit_errors(fit, settings, n, pooled=row.rank == 1)
     evidence = row.filter_evidence
-    probabilities = None
-    if settings.filter == "distribution" and settings.replicates > 1:
-        probabilities = evidence.probabilities
-        _require(type(evidence.reference) is int and len(probabilities) == settings.replicates
-                 and all(len(pair) == 2 and all(map(_probability, pair)) for pair in probabilities),
-                 "filter probabilities")
     before = [dict(total_error=fit.screen_error) for fit in row.replicates]
-    retained, expected = retain(before, settings, probabilities=probabilities)
+    retained, expected = retain(before, settings)
     _require(type(evidence.applied) is bool and evidence == Record(expected), "filter evidence")
     _require(all(type(i) is int for i in row.retained) and row.retained == tuple(retained),
              "retained replicates")
@@ -267,37 +257,19 @@ def _check_rank(row, settings, n, tested):
     count = row.rank * len(retained)
     supports = np.asarray(row.supports)
     _require(not has_mask(row.supports) and supports.shape == (row.rank,) and supports.dtype.kind in "iu"
-             and (supports > 0).all() and sum(map(int, supports)) == count, "consensus support")
-    if settings.consensus != "hierarchical":
-        _require((supports == len(retained)).all(), "aligned support")
-    if "groups" in row:
-        indices = [i for group in row.groups for i in group]
-        _require(tuple(map(len, row.groups)) == tuple(supports)
-                 and all(type(i) is int for i in indices) and set(indices) == set(range(count)),
-                 "consensus group membership")
-        if settings.consensus != "hierarchical":
-            _require(all(group[0] == j and all(i // row.rank == r for r, i in enumerate(group))
-                         for j, group in enumerate(row.groups)), "consensus alignment")
+             and (supports == len(retained)).all(), "consensus support")
+    indices = [i for group in row.groups for i in group]
+    _require(tuple(map(len, row.groups)) == tuple(supports)
+             and all(type(i) is int for i in indices) and set(indices) == set(range(count)),
+             "consensus group membership")
+    _require(all(group[0] == j and all(i // row.rank == r for r, i in enumerate(group))
+                 for j, group in enumerate(row.groups)), "consensus alignment")
     scores = _vector(row.silhouettes, row.rank, "silhouettes", -1, 1)
     if row.rank == 1 or len(retained) == 1:
         _require((scores == 1).all(), "conventional silhouettes")
-    else:
-        _require((scores[supports == 1] == 0).all(), "singleton silhouettes")
     summary = stability(scores, supports, len(retained)/settings.replicates, settings)
     _require(type(row.stable) is bool and all(row[k] == v for k, v in summary.items()),
              "consensus stability or silhouettes")
-
-    consistency = len(tested) > 1 and settings.selection == "consistency"
-    _require((type(row.optimal_groups) is int) == consistency, "optimal group count type")
-    if consistency and row.rank > 1:
-        size = gap_size(count, tested[-1])
-        gap = _vector(row.gap, size, "gap", -math.inf)
-        spread = _vector(row.spread, size, "spread")
-        _vector(row.dispersion, size, "dispersion")
-        _require(row.optimal_groups == gap_choice(gap, spread), "optimal group count")
-    else:
-        _require(row.gap is row.spread is row.dispersion is None
-                 and row.optimal_groups == (1 if consistency else None), "unexpected gap evidence")
 
 
 def _check_controls(d):
@@ -338,7 +310,7 @@ def _check_pass(d, history):
              and d.positions == tuple(history.original_positions[i] for i in offsets)
              and d.specimens == tuple(original[i] for i in offsets), "survivor order or positions")
     n = len(d.positions)
-    s = validate_settings(d.settings, n, len(d.channels), historical=True)
+    s = validate_settings(d.settings, n, len(d.channels))
     _require(len(d.burdens) == n and all(type(t) in (int, float) and math.isfinite(t) and t >= 0
                                          for t in d.burdens), "invalid burdens")
     _require(max(d.burdens) > 0, "empty population")
@@ -349,54 +321,47 @@ def _check_pass(d, history):
     if history.has_cleaned:
         _require(s.min_rank <= history.initial_rank <= min(s.max_rank, len(original)),
                  "initial rank outside requested grid")
-    tested = tuple(rank_grid(s, n, len(d.channels)))
-    _require(set(d.supplied) == {"fits", "references"} and isinstance(d.supplied.fits, tuple)
-             and isinstance(d.supplied.references, tuple), "supplied draw declarations")
-    draw_declarations(d.supplied.fits, d.supplied.references, s, tested[-1])
+    tested = tuple(rank_grid(s, n))
+    _require(set(d.supplied) == {"fits"} and isinstance(d.supplied.fits, tuple),
+             "supplied draw declarations")
+    draw_declarations(d.supplied.fits, s, tested[-1])
     _require(tuple(item.rank for item in d.ranks) == tested == d.selection.tested_ranks, "tested grid")
     _require(type(d.selection.selected_rank) is type(d.rank) is int and d.rank in tested
              and d.selection.selected_rank == d.rank, "selected rank")
-    _require(d.selection.rule == s.selection, "selection rule")
-    for group in (d.selection.tested_ranks, d.selection.stable_ranks, d.selection.consistent_ranks):
-        _require(group is None or all(type(k) is int for k in group), "selection rank indices")
+    for group in (d.selection.tested_ranks, d.selection.stable_ranks):
+        _require(all(type(k) is int for k in group), "selection rank indices")
     _check_components(d.components, d.rank)
-    channel = s.selection == "channel_minimum"
-    _require(("match" in d) == ("refit" in d) == channel, "catalog evidence")
-    if channel:
-        for key in ("match", "refit"):
-            item = d[key]
-            _check_catalog(item)
-            _require(item.operation == key and item.producer == d.producer
-                     and item.channels == d.channels and item.row_named == d.row_named
-                     and (not d.channel_system or item.channel_system == d.channel_system),
-                     "catalog provenance")
-        m, f = d.match, d.refit
-        _require(m.catalog_id == f.catalog_id and m.references == f.references
-                 and m.reference_named == f.reference_named and m.channel_system == f.channel_system
-                 and m.panel == f.panel == d.ranks[d.rank - s.min_rank].panel,
-                 f"rank {d.rank}: inconsistent catalog or selected panel")
-        _require(m.target_id == d.W_id and m.targets == d.components and not m.target_named
-                 and m.penalty == s.match_penalty and m.cleanup is s.match_cleanup,
-                 "matching inputs")
-        _require(f.target_id == d.X_id and f.targets == d.specimens and f.target_named == d.col_named
-                 and (f.positions or tuple(range(n))) == d.positions
-                 and f.totals == d.burdens and f.penalty == s.refit_penalty,
-                 "refitting inputs")
+    _require("match" in d and "refit" in d, "catalog evidence")
+    for key in ("match", "refit"):
+        item = d[key]
+        _check_catalog(item)
+        _require(item.operation == key and item.producer == d.producer
+                 and item.channels == d.channels and item.row_named == d.row_named
+                 and (not d.channel_system or item.channel_system == d.channel_system),
+                 "catalog provenance")
+    m, f = d.match, d.refit
+    _require(m.catalog_id == f.catalog_id and m.references == f.references
+             and m.reference_named == f.reference_named and m.channel_system == f.channel_system
+             and m.panel == f.panel == d.ranks[d.rank - s.min_rank].panel,
+             f"rank {d.rank}: inconsistent catalog or selected panel")
+    _require(m.target_id == d.W_id and m.targets == d.components and not m.target_named
+             and m.penalty == s.match_penalty and m.cleanup is s.match_cleanup,
+             "matching inputs")
+    _require(f.target_id == d.X_id and f.targets == d.specimens and f.target_named == d.col_named
+             and (f.positions or tuple(range(n))) == d.positions
+             and f.totals == d.burdens and f.penalty == s.refit_penalty,
+             "refitting inputs")
     for row in d.ranks:
         with _at(f"rank {row.rank}"):
-            _check_rank(row, s, n, tested)
-            if channel:
-                _check_panel(row.panel, d.match.references)
-                _vector(row.channel_loss, n, "channel loss")
-    adjacent = d.selection.adjacent
-    _require(len(adjacent) == (0 if channel else len(tested)-1)
-             and all(type(a.lower) is type(a.upper) is int
-                     and _probability(a.p) and _probability(a.tail) for a in adjacent),
-             "selection probabilities")
-    decision = select_rank(d.ranks, s, n, adjacent=adjacent)
-    _require(all(type(d.selection[k]) is type(v) and d.selection[k] == v
-                 for k, v in Record(decision).items() if k != "warnings"),
-             "selection decision")
+            _check_rank(row, s, n)
+            _check_panel(row.panel, d.match.references)
+            _vector(row.channel_loss, n, "channel loss")
+    decision = select_rank(d.ranks, n)
+    for key, value in Record(decision).items():
+        if key != "warnings":
+            _require(key in d.selection, f"missing selection decision field {key}")
+            _require(type(d.selection[key]) is type(value) and d.selection[key] == value,
+                     f"selection decision differs for {key}")
     _require(all(isinstance(k, str) and len(k) == 64 for k in (d.X_id, d.W_id, d.H_id)),
              "missing matrix identity")
 
@@ -422,9 +387,8 @@ def _passes(source):
                     _require(d[field] == source.initial[field], f"inconsistent cohort {field}")
             _check_pass(d, source.history)
     if len(passes) == 2:
-        if "match" in source.initial:
-            _require(source.initial.match.catalog_id == source.cleaned.match.catalog_id,
-                     "inconsistent cohort catalog")
+        _require(source.initial.match.catalog_id == source.cleaned.match.catalog_id,
+                 "inconsistent cohort catalog")
         offsets = survivor_offsets(source.history)
         _require(source.cleaned.burdens == tuple(source.initial.burdens[i] for i in offsets),
                  "cleaned pass: inconsistent survivor burdens")
@@ -454,10 +418,9 @@ def _complete(result, d):
     h = Matrix(result.H, cols=d.specimens if d.col_named else None, positions=d.positions)
     _identity(w, d.W_id, "profiles")
     _identity(h, d.H_id, "exposures")
-    if "match" in d:
-        _require(result.panel == d.match.panel, "selected panel")
-        _check_weights(result.match, d.match)
-        _check_weights(result.refit, d.refit)
+    _require(result.panel == d.match.panel, "selected panel")
+    _check_weights(result.match, d.match)
+    _check_weights(result.refit, d.refit)
     return w, h
 
 

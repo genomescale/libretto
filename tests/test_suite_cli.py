@@ -32,7 +32,8 @@ def test_standalone_cli_and_messages(tmp_path, capsys):
     assert result.final.match.channels == ("a", "b")
     report = json.loads((dest / "Lung_libretto_diagnostics.json").read_text())
     assert report["seed"] == 123 and report["rank"] == result.final.rank
-    assert report["settings"]["selection"] == "channel_minimum"
+    assert report["settings"] == dict(result.final.settings)
+    assert result.final.selection.rule == "channel_minimum"
     with (dest / "Lung_initial_rank_selection.tsv").open() as f:
         scores = list(csv.DictReader(f, delimiter="\t"))
     assert [int(r["Rank"]) for r in scores if r["Selected"] == "True"] == [result.initial.rank]
@@ -92,8 +93,11 @@ def test_gritic_sample_refit_round_trip(tmp_path, capsys):
 
 
 def test_cli_defaults_failures_and_version(tmp_path, capsys):
-    main(["defaults", "--catalog"])
-    assert json.loads(capsys.readouterr().out) == dict(li.defaults(catalog=True))
+    main(["defaults"])
+    assert json.loads(capsys.readouterr().out) == dict(li.defaults())
+    with pytest.raises(SystemExit) as exc:
+        main(["defaults", "--catalog"])
+    assert exc.value.code == 2 and "unrecognized arguments: --catalog" in capsys.readouterr().err
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0 and capsys.readouterr().out.strip() == f"libretto {li.__version__}"

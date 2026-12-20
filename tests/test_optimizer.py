@@ -109,29 +109,24 @@ def test_subnormal_and_extreme_scaling():
     assert projected["total_error"] == 0
 
 
-@pytest.mark.parametrize("method", ["random", "flat", "spa", "nndsvd", "nndsvda", "nndsvdar"])
-def test_initial_profiles(method):
-    Z = np.array([[10.0, 2.0], [1.0, 16.0], [3.0, 1.0]])
-    rng = np.random.default_rng(0)
-    P = initialize_profiles(Z, 2, method, rng, {})
-    assert P.shape == (3, 2)
-    assert np.all(P >= EPS)
-    np.testing.assert_allclose(P.sum(axis=0), np.ones(2), atol=3 * EPS)
-    if method == "spa":
-        np.testing.assert_allclose(P[:, 0], Z[:, 1] / 19)
-    if method == "nndsvd":
-        assert np.any(P == EPS)
-        assert np.max(P.sum(axis=0)) > 1
+def test_seeded_profile_and_embedding_draws():
+    x = np.array([[10., 2.], [1., 16.], [3., 1.]])
+    options = settings(max_iter=2, embedding_dimension=1)
+    rng = np.random.default_rng(37)
+    draws = dict(P=rng.dirichlet(np.ones(3), size=2).T,
+                 U=rng.standard_normal((2, 1)), V=rng.standard_normal((2, 1)))
+    actual = run_fit(x, 2, 0, options, np.random.default_rng(37), prepared=x)
+    replay = run_fit(x, 2, 0, options, None, prepared=x, draws=draws)
+    assert actual["initial_objective"] == replay["initial_objective"]
+    for key in ("P", "U", "V", "H"):
+        np.testing.assert_array_equal(actual[key], replay[key])
 
 
-def test_repeated_successive_projection_and_blank_singular_value():
-    Z = np.ones((2, 2))
-    np.testing.assert_allclose(initialize_profiles(Z, 3, "spa", None, {}), 0.5)
+def test_supplied_profiles_are_normalized_and_floored():
+    p = initialize_profiles(3, 2, None, {"P": [[0., 2.], [1., 2.], [3., 0.]]})
+    np.testing.assert_array_equal(p, [[EPS, .5], [.25, .5], [.75, EPS]])
     with pytest.raises(ArithmeticError, match="empty"):
-        initialize_profiles(Z, 2, "nndsvd", None, {})
-    np.testing.assert_allclose(initialize_profiles(Z, 2, "nndsvda", None, {}), 0.5)
-    rng = np.random.default_rng(0)
-    assert np.all(initialize_profiles(Z, 2, "nndsvdar", rng, {}) > 0)
+        initialize_profiles(2, 2, None, {"P": [[1., 0.], [0., 0.]]})
 
 
 def test_allocation_identities_and_profile_recovery():
@@ -231,8 +226,8 @@ def test_direction_damping_fallback_and_tiny_proposal():
 ])
 def test_convergence_boundary(cap, minimum, interval, tolerance, converged):
     Y = np.array([[6., 2.], [2., 6.]])
-    draws = dict(U=[[0.0]], V=[[0.0], [0.0]])
-    options = settings(initialization="flat", max_iter=cap, min_iter=minimum,
+    draws = dict(P=[[.5], [.5]], U=[[0.0]], V=[[0.0], [0.0]])
+    options = settings(max_iter=cap, min_iter=minimum,
                        check_interval=interval, tolerance=tolerance)
     result = run_fit(np.zeros_like(Y), 1, 0, options, None, prepared=Y, draws=draws)
     assert result["converged"] is converged

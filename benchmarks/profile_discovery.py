@@ -12,13 +12,13 @@ from numba import njit, config
 from numba.core.runtime import rtsys
 from threadpoolctl import threadpool_limits
 
-from benchmark import problem
+from benchmark import check_repeat, problem
 from libretto import discovery, numerics, optimizer, selection
 
 
 def discovery_profile():
     """Collect inclusive call times in one worker so nested costs are separable."""
-    x, _ = problem(128, 4)
+    x, catalog, _ = problem(128, 4)
     calls = defaultdict(list)
 
     def timed(name, func):
@@ -30,14 +30,20 @@ def discovery_profile():
         return record
 
     def run():
-        return discovery.discover(x, min_rank=4, max_rank=4, replicates=8,
+        return discovery.discover(x, catalog=catalog, min_rank=4, max_rank=4, replicates=8,
                                   seed=903, workers=1, min_iter=100, max_iter=100)
 
     baseline = run()
     durations = defaultdict(list)
+    make_scorer = discovery.scorer
+
+    def profiled_scorer(*args, **kwargs):
+        return timed("channel_prediction", make_scorer(*args, **kwargs))
+
     with ExitStack() as stack:
+        stack.enter_context(patch.object(discovery, "scorer", profiled_scorer))
         for module, names in (
-                (discovery, ("_prepare", "burdens", "sampling_columns", "fingerprint")),
+                (discovery, ("_prepare", "burdens", "sampling_columns", "fingerprint", "match", "refit")),
                 (optimizer, ("prepare", "_optimize", "project", "nnls")),
                 (selection, ("project",)),
                 (numerics, ("_project", "_certified", "_uncertain", "_refine"))):
@@ -50,9 +56,7 @@ def discovery_profile():
             calls["discover"].append(perf_counter() - start)
             calls.setdefault("_uncertain", [])
             calls.setdefault("_refine", [])
-            for key in ("W", "H", "sample_errors", "supports", "silhouettes"):
-                np.testing.assert_array_equal(baseline[key], result[key])
-            assert baseline.retained == result.retained and baseline.groups == result.groups
+            check_repeat(baseline, result)
             for name, samples in calls.items():
                 durations[name].append(math.fsum(samples) * 1000)
     return {name: dict(calls=len(calls[name]), ms=statistics.median(times))
@@ -81,9 +85,9 @@ def matrix_workspaces(shapes, sweeps):
 
 
 def kernel_profile(n, k):
-    x, rng = problem(n, k)
+    x, _, rng = problem(n, k)
     z = np.maximum(x.astype(np.float64), optimizer.EPS)
-    init = (z, z.sum(axis=0), optimizer.initialize_profiles(z, k, "random", rng, {}),
+    init = (z, z.sum(axis=0), optimizer.initialize_profiles(z.shape[0], k, rng, {}),
             rng.standard_normal((k, k)), rng.standard_normal((n, k)))
     # Reference allocation cost for the previous per-sweep matrix temporaries.
     shapes = ((k, n), (96, n), (k, n), (k, n), (k, k), (n, k),

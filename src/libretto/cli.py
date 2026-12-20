@@ -10,6 +10,7 @@ import time
 import warnings
 
 from .inputs import align_catalog, load_counts
+from .settings import CHANNEL_PARTITIONS
 from .storage import _publish, check_destination, encode, read_catalog, read_json, write_json
 from .tables import specimen_tables
 from . import (__version__, defaults, discover, discover_cohort, fingerprint, fit, load, match,
@@ -42,8 +43,7 @@ def parser():
     root = argparse.ArgumentParser(prog=__package__, description=__doc__, allow_abbrev=False)
     root.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = root.add_subparsers(dest="command", required=True)
-    settings = commands.add_parser("defaults", allow_abbrev=False, help="print scientific settings as JSON")
-    settings.add_argument("--catalog", action="store_true", help="show the catalog-aware discovery defaults")
+    commands.add_parser("defaults", allow_abbrev=False, help="print scientific settings as JSON")
     operations = {
         "cohort": "Discover signatures, screen specimens and repeat discovery if needed.",
         "discover": "Run one discovery pass across candidate ranks.",
@@ -52,7 +52,7 @@ def parser():
         "screen": "Propose specimen exclusions from counts and de novo exposures.",
         "fit": "Fit a prepared matrix once at a fixed rank.",
     }
-    scientific = defaults(catalog=True)
+    scientific = defaults()
     for cmd, description in operations.items():
         p = commands.add_parser(cmd, help=description, description=description,
                                 allow_abbrev=False, argument_default=argparse.SUPPRESS)
@@ -73,7 +73,7 @@ def parser():
             source.add_argument("--counts", required=cmd not in ("fit", "refit"),
                                 help="labeled channel-by-specimen count table (TSV or CSV, optionally gzip)")
         if cmd in ("discover", "cohort", "match", "refit"):
-            p.add_argument("--catalog", required=cmd in ("match", "refit"),
+            p.add_argument("--catalog", required=True,
                            help="labeled channel-by-signature table (TSV or CSV, optionally gzip)")
         if cmd in ("match", "refit"):
             penalty = scientific.match_penalty if cmd == "match" else scientific.refit_penalty
@@ -91,8 +91,8 @@ def parser():
             continue
         p.add_argument("--settings", help="JSON object of scientific settings")
         p.add_argument("--seed", type=int, help="unsigned 64-bit seed, generated if omitted")
-        p.add_argument("--initialization")
-        p.add_argument("--embedding-dimension", type=int)
+        p.add_argument("--embedding-dimension", type=int,
+                       help="signature and specimen embedding dimension (default is the fitted rank)")
         p.add_argument("--max-iter", type=int)
         p.add_argument("--min-iter", type=int)
         p.add_argument("--check-interval", type=int)
@@ -113,17 +113,16 @@ def parser():
         }.items():
             p.add_argument("--" + name.replace("_", "-"), type=int,
                            help=f"{explanation} (default {scientific[name]})")
-        p.add_argument("--channel-seed", type=int, help="seed for the 20 held-out channel partitions")
+        p.add_argument("--channel-seed", type=int,
+                       help=f"seed for the {CHANNEL_PARTITIONS} held-out channel partitions")
         for name in ("bootstrap", "normalize", "match-cleanup"):
             p.add_argument("--" + name, action=argparse.BooleanOptionalAction)
-        p.add_argument("--filter", type=lambda s: None if s == "none" else s)
-        p.add_argument("--consensus", help="consensus method (defaults to medoid with a catalog)")
-        p.add_argument("--selection", help="rank selector (defaults to channel_minimum with a catalog)")
-        p.add_argument("--gap-distance")
+        p.add_argument("--filter-multiplier", type=float,
+                       help=f"maximum MADs above median reconstruction error (default {scientific.filter_multiplier})")
         p.add_argument("--burden-multiplier", type=lambda s: None if s == "none" else float(s))
-        for name in ("filter-multiplier", "filter-alpha", "tail-percentile", "mean-threshold",
-                     "min-threshold", "retention-threshold", "selection-alpha",
-                     "match-penalty", "refit-penalty"):
+        for name in ("mean-threshold", "min-threshold", "retention-threshold"):
+            p.add_argument("--" + name, type=float, help="stability diagnostic only")
+        for name in ("match-penalty", "refit-penalty"):
             p.add_argument("--" + name, type=float)
     return root
 
@@ -235,7 +234,7 @@ def main(argv=None):
     args = vars(root.parse_args(argv))
     command = args.pop("command")
     if command == "defaults":
-        print(json.dumps(dict(defaults(catalog=args["catalog"])), indent=2))
+        print(json.dumps(dict(defaults()), indent=2))
         return
     debug = args.pop("debug", False)
     logger = logging.getLogger(f"{__package__}.discovery")

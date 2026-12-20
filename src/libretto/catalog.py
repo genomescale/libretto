@@ -13,6 +13,15 @@ from ._kl import solve
 from .settings import MATCH_PENALTY, REFIT_PENALTY, penalty_value
 
 
+def normalized_profiles(values):
+    """Give every reference unit mass across its full set of channels."""
+    with np.errstate(over="ignore"):
+        mass = values.sum(axis=0)
+    if not np.isfinite(mass).all() or (mass <= 0).any():
+        raise ValueError("catalog columns must have positive finite mass")
+    return values / mass
+
+
 def validate_catalog(x, catalog, cleanup):
     if x.row_named != catalog.row_named or x.rows != catalog.rows:
         raise ValueError("catalog and target channel identities and order must match")
@@ -61,10 +70,7 @@ def _fit(x, catalog, penalty, *, matching, cleanup, panel=None):
             raise ValueError("panel must contain known catalog references and cannot be empty")
         allowed = tuple(name for name in catalog.cols if name in panel)
     indices = [catalog.cols.index(name) for name in allowed]
-    c = catalog.values[:, indices]
-    c = c / c.sum(axis=0)
-    if not np.isfinite(c).all():
-        raise ValueError("invalid normalized catalog")
+    c = normalized_profiles(catalog.values[:, indices])
     weights = np.zeros((len(catalog.cols), x.shape[1]))
     raw = np.zeros_like(weights) if matching else None
     warnings, fits = [], []
@@ -140,7 +146,7 @@ def reconstruct(X: Matrix | ArrayLike, catalog: Matrix | ArrayLike, result: Reco
     if (result.operation != "refit" or result.target_id != fingerprint(x)
             or result.catalog_id != fingerprint(catalog)):
         raise ValueError("refit does not match the supplied counts and catalog")
-    profiles = catalog.values / catalog.values.sum(axis=0)
+    profiles = normalized_profiles(catalog.values)
     joint = result.E.T[:, None, :] * profiles
     fitted = joint.sum(axis=2)
     np.divide(joint, fitted[:, :, None], out=joint, where=fitted[:, :, None] > 0)

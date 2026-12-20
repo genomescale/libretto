@@ -3,8 +3,7 @@ from __future__ import annotations
 
 import logging
 import secrets
-from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -20,8 +19,8 @@ from ._prediction import scorer
 from .optimizer import EPS, errors, prepare, project, run_fit, sampling_columns
 from .screening import _removals, _screen, survivor_offsets
 from .selection import restart_medoids, retain, select_rank, summarize_rank
-from .settings import (CONVENTIONS, bootstrap_trials, defaults, draw_declarations, positive_int,
-                       rank_grid, recorded_settings, validate_settings)
+from .settings import (CONVENTIONS, FIT_DEFAULTS, bootstrap_trials, defaults, draw_declarations,
+                       positive_int, rank_grid, validate_fit_settings, validate_settings)
 
 _NO_DRAWS = Record()
 _REPLICATE_FIELDS = ("replicate", "internal_error", "total_error", "sample_errors",
@@ -71,15 +70,12 @@ def fit(Y: Matrix | ArrayLike, rank: int, *, X: Matrix | ArrayLike | None = None
     rank = positive_int(rank, "rank")
     if max(burdens(y)) <= 0:
         raise ValueError("prepared data must have positive mass")
-    allowed = {"initialization", "embedding_dimension", "max_iter", "min_iter", "check_interval", "tolerance"}
-    if set(options) - allowed:
-        raise ValueError(f"unknown isolated fit settings {sorted(set(options)-allowed)}")
+    unknown = options.keys() - FIT_DEFAULTS.keys()
+    if unknown:
+        raise ValueError(f"unknown isolated fit settings {sorted(unknown)}")
     _draw_map(draws, "prepared fit draws", {"P", "U", "V"})
-    settings = validate_settings(dict(defaults(), min_rank=rank, max_rank=rank,
-                                      bootstrap=False, burden_multiplier=None, **options),
-                                 max(x.shape[1], rank), x.shape[0])
-    if settings.initialization.startswith("nndsvd") and rank > min(y.shape):
-        raise ValueError("NNDSVD rank exceeds prepared matrix dimensions")
+    settings = dict(FIT_DEFAULTS, **options)
+    validate_fit_settings(settings)
     controls = _controls(seed, 1, True)
     with threadpool_limits(limits=1, user_api="blas"):
         result = run_fit(x.values, rank, 0, settings, _stream(controls.seed, 0, rank, 0),
@@ -93,7 +89,7 @@ def fit(Y: Matrix | ArrayLike, rank: int, *, X: Matrix | ArrayLike | None = None
                          channel_system=x.channel_system,
                          specimens=x.cols, components=range_tuple(rank),
                          X_id=y_id if X is None else fingerprint(x), Y_id=y_id, supplied=tuple(draws),
-                         settings={k: settings[k] for k in sorted(allowed)}, warnings=warnings,
+                         settings=settings, warnings=warnings,
                          **{k: result[k] for k in ("iterations", "converged", "internal_error",
                                                    "total_error", "sample_errors", "embedding_dimension")})
     return Record(result, operation="fit", diagnostics=diagnostics, seed=controls.seed,
@@ -132,9 +128,8 @@ def _draw_map(value, name, allowed=None):
 
 def _supplied(supplied, s, upper, pass_name):
     """Validate declarations before scheduling. Consume arrays at their original use."""
-    _draw_map(supplied, f"{pass_name} draws", {"fits", "references"})
+    _draw_map(supplied, f"{pass_name} draws", {"fits"})
     fits = _draw_map(supplied.get("fits", {}), f"{pass_name} draws.fits")
-    references = _draw_map(supplied.get("references", {}), f"{pass_name} draws.references")
     declared = []
     for key, values in fits.items():
         if not isinstance(key, tuple) or len(key) != 2:
@@ -142,31 +137,10 @@ def _supplied(supplied, s, upper, pass_name):
         _draw_map(values, f"{pass_name} draws.fits[{key!r}]")
         declared.append((*key, tuple(values)))
     try:
-        draw_declarations(declared, references, s, upper)
+        draw_declarations(declared, s, upper)
     except ValueError as exc:
         raise ValueError(f"{pass_name} draws: {exc}") from exc
-    for k, draws in references.items():
-        if (not isinstance(draws, Iterable) or isinstance(draws, (str, bytes, Mapping))
-                or isinstance(draws, np.ndarray) and draws.ndim == 0):
-            raise ValueError(f"{pass_name} draws.references[{k}] must supply reference arrays")
-    return dict(fits=declared, references=tuple(references))
-
-
-def _reference_curves(pool, workers, following, curve, populations, names):
-    """Keep fitting ahead of gap work, consuming both in deterministic order."""
-    queued = deque()
-    for population, name in zip(populations, names, strict=True):
-        # Queuing behind a whole rank can stall the summary. Make progress on
-        # the coordinator until the pool is free, then reuse it for references.
-        if following and not all(job.done() for job in following):
-            yield curve(population, name)
-            continue
-        following = ()
-        queued.append(pool.submit(curve, population, name))
-        if len(queued) == 2 * workers:
-            yield queued.popleft().result()
-    while queued:
-        yield queued.popleft().result()
+    return dict(fits=declared)
 
 
 def _pooled(x, y, r):
@@ -244,12 +218,8 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
     def submit(k):
         return [pool.submit(replicate, k, r) for r in range(s.replicates)]
 
-    def reference_map(curve, populations, names):
-        return _reference_curves(pool, workers, pending, curve, populations, names)
-
     try:
         pending = submit(grid[0]) if pool else []
-        gap_rng = _stream(controls.seed, 1)
         ranks = []
         for k in grid:
             logging.getLogger(__name__).info("%s pass, fitting rank %d of %d", pass_name, k, grid[-1])
@@ -278,8 +248,7 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
                     for r in kept:
                         fits[r] = restart(k, r)
                 del centers
-            rank = _rank(x, k, fits, s, gap_rng, pass_name, len(grid) > 1,
-                         grid[-1], detail, supplied, reference_map if pool else map, screened)
+            rank = _rank(x, k, fits, s, pass_name, len(grid) > 1, detail, screened)
             logging.getLogger(__name__).debug(
                 "Rank %d retained %d of %d replicates, %d restart medoids",
                 k, len(kept), len(fits), len(medoids))
@@ -292,11 +261,9 @@ def _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, su
             pool.shutdown(cancel_futures=True)
 
 
-def _rank(x, k, fits, s, gap_rng, pass_name, search, upper, detail, supplied, reference_map, screened):
-    refs = supplied.get("references", {}).get(k)
+def _rank(x, k, fits, s, pass_name, search, detail, screened):
     try:
-        result = summarize_rank(x.values, k, fits, s, gap_rng, upper, search=search, references=refs,
-                                reference_map=reference_map, screened=screened)
+        result = summarize_rank(x.values, k, fits, s, screened)
     except (ValueError, ArithmeticError, RuntimeError) as e:
         raise type(e)(f"{pass_name} rank {k}: {e}") from e
     retained = result["retained"]
@@ -321,36 +288,33 @@ def _rank(x, k, fits, s, gap_rng, pass_name, search, upper, detail, supplied, re
 def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, screening=False):
     observed_burdens, trials, warnings = _prepare(x, s, screening)
     positions = x.positions or range_tuple(x.shape[1])
-    grid = rank_grid(s, x.shape[1], x.shape[0])
+    grid = rank_grid(s, x.shape[1])
     upper = grid[-1]
     declarations = _supplied(supplied, s, upper, pass_name)
     with threadpool_limits(limits=1, user_api="blas"):
         ranks = _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, supplied)
-        named = {}
-        if catalog is not None:
-            logging.getLogger(__name__).info("Matching profiles and scoring held-out channels")
-            predict = scorer(x, catalog, s.channel_seed)
-            matches = {}
-            for row in ranks:
-                rank = row["rank"]
-                profiles = Matrix(row["W"], x.rows if x.row_named else None,
-                                  channel_system=x.channel_system)
-                try:
-                    matched = match(profiles, catalog, penalty=s.match_penalty,
-                                    cleanup=s.match_cleanup)
-                    row.update(panel=matched.panel, channel_loss=predict(matched.panel))
-                except (ArithmeticError, ValueError) as e:
-                    raise type(e)(f"{pass_name} rank {rank}: {e}") from e
-                row["warnings"].extend(f"{pass_name} rank {rank}: {w}" for w in matched.warnings)
-                matches[rank] = matched
-        decision = select_rank(ranks, s, x.shape[1])
+        logging.getLogger(__name__).info("Matching profiles and scoring held-out channels")
+        predict = scorer(x, catalog, s.channel_seed)
+        matches = {}
+        for row in ranks:
+            rank = row["rank"]
+            profiles = Matrix(row["W"], x.rows if x.row_named else None,
+                              channel_system=x.channel_system)
+            try:
+                matched = match(profiles, catalog, penalty=s.match_penalty,
+                                cleanup=s.match_cleanup)
+                row.update(panel=matched.panel, channel_loss=predict(matched.panel))
+            except (ArithmeticError, ValueError) as e:
+                raise type(e)(f"{pass_name} rank {rank}: {e}") from e
+            row["warnings"].extend(f"{pass_name} rank {rank}: {w}" for w in matched.warnings)
+            matches[rank] = matched
+        decision = select_rank(ranks, x.shape[1])
         k = decision["selected_rank"]
         chosen = ranks[k-s.min_rank]
         logging.getLogger(__name__).info("Selected rank %d for the %s pass", k, pass_name)
-        if catalog is not None:
-            fitted = refit(x, catalog, panel=matches[k].panel, penalty=s.refit_penalty)
-            warnings.extend(fitted.warnings)
-            named = dict(match=matches[k], refit=fitted)
+        matched = matches[k]
+        fitted = refit(x, catalog, panel=matched.panel, penalty=s.refit_penalty)
+        warnings.extend(fitted.warnings)
     for result in ranks:
         if ("fits" in result) != detail or detail and len(result["fits"]) != s.replicates:
             raise ArithmeticError(f"{pass_name} rank {result['rank']}: inconsistent replicate detail")
@@ -361,7 +325,7 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, scre
                 f"{pass_name} rank {result['rank']} ({scope}): {capped} retained "
                 f"{'fit' if capped == 1 else 'fits'} reached the iteration cap without convergence")
         warnings.extend(result["warnings"])
-    warnings.extend(decision.get("warnings", ()))
+    warnings.extend(decision["warnings"])
     w, h = chosen["W"], chosen["H"]
     wm = Matrix(w, x.rows if x.row_named else None)
     hm = Matrix(h, cols=x.cols if x.col_named else None, positions=x.positions)
@@ -375,13 +339,13 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, scre
                          channel_system=x.channel_system, burdens=observed_burdens, history=history,
                          X_id=history["initial_id"] if pass_name == "initial" else fingerprint(x),
                          W_id=fingerprint(wm), H_id=fingerprint(hm),
-                         settings=recorded_settings(s, pass_name), ranks=evidence, selection=decision,
+                         settings=s, ranks=evidence, selection=decision,
                          supplied=declarations, warnings=warnings,
-                         **{key: value.diagnostics for key, value in named.items()})
+                         match=matched.diagnostics, refit=fitted.diagnostics)
     return Record(rank_records[k-s.min_rank], operation="discover", ranks=rank_records,
                   channels=x.rows, specimens=x.cols, seed=controls.seed, positions=positions,
                   pass_name=pass_name, selection=decision, warnings=warnings, diagnostics=diagnostics,
-                  settings=diagnostics.settings, **named)
+                  settings=s, match=matched, refit=fitted)
 
 
 def _history(x):
@@ -392,32 +356,31 @@ def _history(x):
 
 def _request(X, catalog, settings):
     x = matrix(X)
-    if catalog is not None:
-        catalog = matrix(catalog)
-        settings["match_cleanup"] = validate_catalog(x, catalog, settings.get("match_cleanup"))
-        # The fitter floors every profile channel, including unobserved ones.
-        # An all-zero catalog row would make forward KL infinite at every rank.
-        missing = np.flatnonzero(~catalog.values.any(axis=1))
-        if missing.size:
-            examples = ", ".join(str(catalog.rows[i]) for i in missing[:5])
-            raise ValueError(f"infeasible discovery catalog: {len(missing)} channels without support "
-                             f"({examples}). Discovery requires coverage of every channel.")
-    requested = validate_settings(dict(defaults(catalog=catalog is not None), **settings), x.shape[1], x.shape[0])
-    if (requested.selection == "channel_minimum") != (catalog is not None):
-        raise ValueError("channel_minimum requires a catalog and is the selector for catalog discovery")
+    if catalog is None:
+        raise ValueError("discovery requires a catalog")
+    catalog = matrix(catalog)
+    settings["match_cleanup"] = validate_catalog(x, catalog, settings.get("match_cleanup"))
+    # The fitter floors every profile channel, including unobserved ones.
+    # An all-zero catalog row would make forward KL infinite at every rank.
+    missing = np.flatnonzero(~catalog.values.any(axis=1))
+    if missing.size:
+        examples = ", ".join(str(catalog.rows[i]) for i in missing[:5])
+        raise ValueError(f"infeasible discovery catalog: {len(missing)} channels without support "
+                         f"({examples}). Discovery requires coverage of every channel.")
+    requested = validate_settings(dict(defaults(), **settings), x.shape[1], x.shape[0])
     return x, catalog, requested
 
 
-def discover(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike | None = None,
+def discover(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike,
              seed: int | None = None, workers: int = 1,
              detail: bool = False, draws: Mapping = _NO_DRAWS, **settings) -> Record:
-    """With a catalog, select by full-consensus channel minimum and refit the winning panel."""
+    """Select by full-consensus channel minimum and refit the winning catalog panel."""
     x, catalog, requested = _request(X, catalog, settings)
     return _pass(x, requested, _controls(seed, workers, detail), "initial", detail, draws,
                  _history(x), catalog)
 
 
-def discover_cohort(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike | None = None,
+def discover_cohort(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike,
                     seed: int | None = None, workers: int = 1,
                     detail: bool = False, draws: Mapping = _NO_DRAWS, **settings) -> Record:
     """Discover, screen once, and rediscover on the surviving population if possible."""

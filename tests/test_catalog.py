@@ -66,16 +66,18 @@ def test_channel_minimum_full_consensus_and_round_trip(serial, tmp_path):
     result = li.discover(X, catalog=C, workers=2, **OPTS)
     run = li.load(li.save(result, tmp_path / "run"))
     assert li.verify(X, discovery=run).rank == serial.rank == 2
-    assert run.settings.consensus == "medoid" and run.settings.selection == "channel_minimum"
+    assert run.selection.rule == "channel_minimum"
     assert not run.ranks[0].restart_medoids
     assert all(f.iterations == 0 and not f.start_objectives and "U" not in f
                for f in run.ranks[0].fits)
-    assert run.selection.adjacent == () and run.selection.consistent_ranks is None
+    assert not {"adjacent", "consistent_ranks", "fallback"}.intersection(run.selection)
+    assert run.selection.channel_partitions == 100
     predict = scorer(li.Matrix(X), C, run.settings.channel_seed)
     losses = []
     for row, single in zip(run.ranks, serial.ranks, strict=True):
         assert row.retained == single.retained and row.restart_medoids == single.restart_medoids
-        assert row.gap is None
+        assert not {"gap", "spread", "dispersion", "optimal_groups"}.intersection(row)
+        assert row.filter_evidence.method == "mad"
         np.testing.assert_array_equal(row.W, single.W)
         np.testing.assert_array_equal(row.supports, np.full(row.rank, len(row.retained)))
         matched = li.match(row.W, C)
@@ -93,6 +95,16 @@ def test_channel_minimum_full_consensus_and_round_trip(serial, tmp_path):
 
 def test_reject_inconsistent_evidence(serial, tmp_path):
     d = serial.diagnostics
+    for missing in ("match", "refit"):
+        bad = li.Record({k: v for k, v in d.items() if k != missing})
+        with pytest.raises(ValueError, match="catalog evidence"):
+            li.verify(X, W=serial.W, diagnostics=bad)
+    bad = li.Record(d, selection=li.Record(d.selection, channel_partitions=20))
+    with pytest.raises(ValueError, match="selection decision differs for channel_partitions"):
+        li.verify(X, W=serial.W, diagnostics=bad)
+    bad = li.Record(d, selection={k: v for k, v in d.selection.items() if k != "channel_partitions"})
+    with pytest.raises(ValueError, match="missing selection decision field channel_partitions"):
+        li.verify(X, W=serial.W, diagnostics=bad)
     row, a, b = d.ranks
     for change in [dict(restart_medoids=()), dict(panel=("unknown",)),
                    dict(channel_loss=-a.channel_loss),
@@ -152,6 +164,36 @@ def test_catalog_preflight(change):
         li.discover(X, catalog=C, **(OPTS | change))
 
 
+@pytest.mark.parametrize("discover", [li.discover, li.discover_cohort])
+def test_discovery_requires_a_catalog_even_at_a_fixed_rank(discover):
+    with pytest.raises(TypeError, match="catalog"):
+        discover(X, min_rank=1, max_rank=1)
+    with pytest.raises(ValueError, match="requires a catalog"):
+        discover(X, catalog=None, min_rank=1, max_rank=1)
+    with pytest.raises(ValueError, match="at least two channels"):
+        discover([[2, 3]], catalog=[[1]])
+
+
+def test_isolated_fit_has_no_channel_prediction_requirements():
+    fit = li.fit([[2, 3]], rank=1, seed=1, max_iter=1)
+    np.testing.assert_array_equal(fit.W, [[1.]])
+
+
+@pytest.mark.parametrize("dimension", [None, 1, 4])
+def test_embedding_dimension_follows_rank_or_stays_fixed_across_ranks(dimension, tmp_path):
+    run = li.discover(X, catalog=C, min_rank=2, max_rank=3, seed=46, replicates=2,
+                      starts=2, max_iter=2, detail=True, embedding_dimension=dimension)
+    run = li.load(li.save(run, tmp_path / "dimensions"))
+    li.verify(X, discovery=run)
+    assert run.settings.embedding_dimension == dimension
+    for row in run.ranks:
+        d = row.rank if dimension is None else dimension
+        assert row.embedding_dimension == d
+        for fit in row.fits:
+            assert fit.U.shape == (row.rank, d) and fit.V.shape == (X.shape[1], d)
+            assert fit.start_objectives[0] != fit.start_objectives[1]
+
+
 def test_axis_mismatch():
     x = li.Matrix(X, rows=["a", "b", "c", "d"])
     reversed_rows = li.Matrix(C.values[::-1], rows=x.rows[::-1])
@@ -160,7 +202,6 @@ def test_axis_mismatch():
             li.discover(x, catalog=catalog, **OPTS)
     with pytest.raises(ValueError, match="channel systems"):
         li.match(li.Matrix(X, channel_system="alpha"), li.Matrix(C.values, channel_system="beta"))
-
 
 
 def test_discovery_checks_all_channel_support_before_bootstrapping(monkeypatch):

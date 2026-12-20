@@ -9,8 +9,7 @@ colleagues.
 multiple starts and medoid restarts, Hungarian alignment and averaging of
 bootstrap profiles, rank selection by prediction across held-out channels,
 and sparse KL matching and refitting. These are Libretto's design choices.
-The Gini screen and optional counts-only analysis draw on earlier MuSiCal
-methods.
+The optional Gini screen draws on earlier MuSiCal methods.
 
 ## Original methods
 
@@ -41,16 +40,19 @@ Libretto was developed independently. It does not call either package.
 
 ## What Libretto does
 
-Given a channel-by-specimen matrix, Libretto fits replicate models with
-correlated log exposures, builds one consensus per candidate rank and
-reports the evidence for selecting a rank. Optional screening can remove
-concentrated outliers and repeat discovery once. Choose the workflow based
-on whether you have a catalog of reference signatures.
+Discovery requires a **channel-by-specimen count matrix** and a
+**reference catalog** with one signature per column. At each candidate
+rank, Libretto learns profiles from the counts, filters replicate fits by
+median absolute deviation (MAD), and aligns the surviving winners to their
+overall medoid by Hungarian matching. It averages the aligned profiles and
+estimates de novo exposures by nonnegative least squares (NNLS).
 
-| Input | Default consensus and rank selection | Exposure estimates |
-| --- | --- | --- |
-| Counts and catalog | Align all retained fits to the overall medoid with Hungarian matching, take means and select the rank with minimum held-out channel deviance. | De novo NNLS exposures and sparse KL estimates for named signatures. |
-| Counts alone | Average-linkage clustering and the MuSiCal-style consistency rule. | De novo NNLS exposures. |
+Libretto matches each consensus to the catalog, selects the rank with the
+lowest held-out channel deviance, and refits the selected panel to estimate
+named exposures. The catalog therefore affects which rank wins. The
+single-pass command `discover` analyzes every specimen. The `cohort`
+command also screens the de novo exposures for concentrated outliers and
+can repeat discovery once on the remaining specimens.
 
 The [clean-room specification](libretto-clean-room-specification.md)
 defines Libretto's algorithms and numerical conventions.
@@ -67,7 +69,7 @@ three specimens in `examples/counts.tsv`.
 
 ```sh
 python -m pip install -e '.[test]'
-libretto defaults --catalog
+libretto defaults
 libretto cohort --counts examples/counts.tsv --catalog examples/catalog.tsv \
     --settings examples/short.json --max-rank 2 --seed 17 --workers 2 --output-dir discovery
 ```
@@ -167,12 +169,12 @@ describes rank selection, assignment probabilities and reconstruction files.
 | Python | CLI | Inputs and result |
 | --- | --- | --- |
 | `fit(Y, rank, X=None)` | `fit --prepared Y.tsv --rank 2 [--counts X.tsv]` | One prepared matrix, with optional original exposure target. No second preparation. |
-| `discover(X, catalog=C)` | `discover --counts X.tsv [--catalog C.tsv]` | One pass on every column. Set `min_rank=max_rank=K` to fix the rank. |
+| `discover(X, catalog=C)` | `discover --counts X.tsv --catalog C.tsv` | One pass on every column. Set `min_rank=max_rank=K` to fix the rank. |
 | `screen(X, H)` | `screen --counts X.tsv --exposures H.tsv` | Proposals and evidence on original-scale exposures. No removal or random draws. |
-| `discover_cohort(X, catalog=C)` | `cohort --counts X.tsv [--catalog C.tsv]` | Initial pass, screen on de novo exposures, optional cleaned pass and final estimate. |
+| `discover_cohort(X, catalog=C)` | `cohort --counts X.tsv --catalog C.tsv` | Initial pass, screen on de novo exposures, optional cleaned pass and final estimate. |
 | `match(W, C)` | `match --profiles W.tsv --catalog C.tsv` | Sparse KL profile mixtures and the union of positive references. |
 | `refit(X, C, panel=...)` | `refit --counts X.tsv --catalog C.tsv [--match DIR]` | Per-specimen sparse KL fractions and expected counts. |
-| `defaults(catalog=True)` | `defaults --catalog` | Show catalog-aware settings. Omit the option for counts alone. |
+| `defaults()` | `defaults` | Show the scientific defaults for discovery. |
 
 All analysis commands require `--output-dir NEW_DIRECTORY`. The CLI checks for
 an existing destination before fitting. Run a command with
@@ -196,20 +198,19 @@ channels, check the [sampling limits](docs/numerics.md#extreme-burdens).
 ## Configuring discovery
 
 Ranks run from 1 through min(20, specimen count). Both discovery commands
-default to 160 bootstrap replicates per rank. Above rank one, four starts
-compete on each draw. The best fit enters the MAD filter. Libretto picks
+default to 160 bootstrap replicates per rank. Above rank one, four random
+starts compete on each draw. Each start draws independent
+[signature profiles](how-libretto-works.md#how-are-the-starting-profiles-chosen)
+from a uniform Dirichlet distribution and fresh Gaussian embedding vectors.
+The best fit enters the MAD filter. Libretto picks
 up to four medoids from the survivors and tries each on every surviving
 draw. The original winner remains eligible. Set `--starts 1 --max-medoids 0`
 for a single start without restarts. Discovery at rank one pools the
 prepared counts directly.
 
-Pass only the settings you want to override. `li.defaults()` describes
-the workflow without a catalog. With a catalog, omit `selection` and
-`consensus` to use `channel_minimum` and `medoid`. The chosen settings
-are recorded in each pass. Supply each named choice as a scalar string, with
-`None` or a custom metric accepted where indicated. Zero-dimensional and
-length-one arrays are invalid choices. `seed` is an unsigned 64-bit integer,
-generated when omitted.
+Pass only the settings you want to override. `li.defaults()` lists the
+discovery defaults. Each pass records its effective settings.
+`seed` is an unsigned 64-bit integer, generated when omitted.
 `workers` defaults to one. With multiple workers, fits can overlap across
 two adjacent ranks and the coordinator can compute a summary while the
 pool runs. `detail=True` (CLI `--retain-fits`) retains the winning fit for every replicate,
@@ -217,39 +218,27 @@ including those excluded by the filter.
 
 | Setting | Choices |
 | --- | --- |
-| `initialization` | `random`, `flat`, `spa`, `nndsvd`, `nndsvda` (mean fill), `nndsvdar` (random fill) |
-| `embedding_dimension` | Positive fixed dimension, or `None` to follow the rank |
-| `filter` | `mad`, `relative`, `distribution`, or `None` |
+| `embedding_dimension` | The [dimension of the signature and specimen vectors](how-libretto-works.md#what-the-vectors-let-the-model-learn) follows the candidate rank by default (`None`). Set a positive integer such as `embedding_dimension=2` or `--embedding-dimension 2` to fix it across ranks. |
+| `filter_multiplier` | Nonnegative multiplier for the unscaled MAD, default 5. Keep a replicate when its initial winner's error minus the median is at most this multiple of the MAD. |
 | `replicates`, `starts`, `max_medoids` | Positive replicate and start counts. Zero disables medoid restarts, one uses just the overall medoid, larger caps allow multiple groups. |
-| `consensus` | `medoid`, `hierarchical`, `first` (align to first fit), `mst` (pairwise alignment tree) |
-| `selection` | `channel_minimum` with a catalog. Without a catalog use `consistency`, `improvement`, `improvement_stable`, `plateau` or `plateau_stable`. |
-| `channel_seed` | Unsigned 64-bit seed for 20 bidirectional channel partitions, default 0, independent of the discovery seed. |
+| `mean_threshold`, `min_threshold`, `retention_threshold` | [Stability diagnostics](how-libretto-works.md#can-an-exact-reconstruction-be-unstable) for mean silhouette, weakest silhouette and fraction retained, respectively. These thresholds do not affect rank selection. |
+| `channel_seed` | Unsigned 64-bit seed for 100 bidirectional channel partitions, default 0, independent of the discovery seed. |
 | `match_penalty`, `refit_penalty` | Positive penalties per active reference, defaults 0.01 and 0.001. Each standalone command uses `--penalty`. |
 | `match_cleanup` | Automatic for 96 channels unless another channel system is declared. Use `--no-match-cleanup` to disable, or `--no-cleanup` with `match`. |
-| `gap_distance` | `cosine`, `euclidean`, or a Python `GapMetric(name, version, parameters, function)` |
 
 Channel minimum scores one matched panel per rank using the full consensus.
-It predicts each half of the channels from the other half, then chooses
+For prediction, Libretto puts named channels in a standard order. It uses
+the suite order for the complete SBS96 label set and otherwise sorts
+integers numerically before strings in lexicographic order. Unnamed channels
+keep their input order. This ordering applies only to prediction. Discovery
+draws and exported profiles still follow the input rows.
+
+Each catalog signature is normalized to unit mass across all channels before
+splitting. Every rank uses the same 100 partitions. Libretto predicts each
+half of the channels from the other half, then chooses
 the lowest total deviance across specimens. Equal totals favor smaller
 ranks. The score measures prediction conditional on a panel learned from
 all channels. It uses neither replicate blocks nor a standard-error cutoff.
-
-For consistency selection, a custom metric receives a channel-by-pooled-profile
-matrix and its named parameters. It must return a finite, symmetric, nonnegative distance matrix
-with exact zero diagonal. Keyword names must be strings. Values may be
-finite Python numbers, booleans, strings, `None`, real numeric NumPy arrays
-through binary64, lists, tuples and nested mappings with string or integer
-keys. Unsupported keys such as tuples fail before fitting.
-
-**Leave the declared parameters unchanged.** Libretto copies them once
-per experiment, uses the same copy in both passes and makes its arrays
-read-only. The caller retains the originals and their write permissions.
-Each pass checks for lasting changes to the parameter values before
-returning. A callback that restores a changed value before this check or
-depends on mutable external state can still give misleading results.
-Diagnostics store the name, version
-and a typed snapshot. For example, a scalar integer 2 becomes `("int", 2)`
-and an array records `("array", dtype, shape, flattened_values)`.
 
 For controlled experiments, omit `draws` to generate all draws or pass a
 mapping. Empty mappings are valid. Explicit `None`, `False`, zero and
@@ -257,15 +246,12 @@ lists in place of mappings are errors. Use Python to supply the integer
 and tuple keys needed for discovery.
 
 - `fit` accepts a mapping with any of `P`, `U` and `V`.
-- `discover` accepts `draws={"fits": {(rank, replicate): draw_dict}, "references": {rank: uniform_arrays}}`.
+- `discover` accepts `draws={"fits": {(rank, replicate): draw_dict}}`.
   Each replicate can supply a `bootstrap` count matrix when resampling is enabled.
   Supplied `P`, `U` and `V` apply to the first start only. Pooled rank
   one accepts only the bootstrap draw.
   Use integer ranks in the search grid and integer replicate indices starting
   at zero. Booleans are invalid indices.
-- Supply references only for ranks above one in a multi-rank consistency
-  search. Libretto consumes exactly 50 uniform arrays in channel by
-  pooled-column order when that rank is evaluated.
 - `discover_cohort` accepts separate `initial` and `cleaned` entries, each
   following the discovery rules. Cleaned draws require a cleaned pass and
   must fit its surviving population.
@@ -286,8 +272,8 @@ evidence. `selection` explains the decision. Cohorts expose `initial`,
 `cleaned` (possibly `None`), `final`, `proposed` and `removed`. Flags always
 identify components from the initial pass.
 
-For catalog discovery, `ranks` also records each panel and its per-specimen
-`channel_loss`. The selected pass has `match.raw_B` and `match.B` before
+Each entry in `ranks` records the matched panel and its per-specimen
+`channel_loss`. Each pass has `match.raw_B` and `match.B` before
 and after cleanup, plus `refit.E` and `refit.fractions` in full catalog
 order. For a standalone refit, `li.reconstruct(counts, catalog, refitted)`
 returns fitted channel counts, conditional signature probabilities and
@@ -332,6 +318,5 @@ python benchmarks/benchmark.py
 | §§2–7 and numerical appendix | [Numerical checklist](docs/numerics.md) maps optimizer, grouping and rank rules to their tests. |
 | §§5–8 | [Medoid inference](tests/test_medoid.py), [channel prediction](tests/test_prediction.py), [sparse KL](tests/test_kl.py) and [catalog commands](tests/test_catalog_cli.py) exercise the catalog workflow. |
 
-Reproducibility is checked within a numerical build. Arbitrary seeds need
-not produce identical solutions across different libraries, processors or
-tied singular-vector bases.
+Reproducibility is checked within a numerical build. Different libraries
+or processors can yield different solutions from the same seed.
