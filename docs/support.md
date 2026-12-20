@@ -9,6 +9,11 @@ support check derived from Intermezzo and runs independently of that
 package. Catalog matching and refitting use a
 [separate sparse KL solver](../src/libretto/_kl.py).
 
+The `supports` reported for a discovery rank count aligned profiles in
+each consensus group. Here the question is which de novo profiles contribute
+to a particular specimen. See the [advanced guide](advanced.md) for
+interpretation and the [developer guide](development.md) for test setup.
+
 ## When the ordinary solution is sufficient
 
 Let `A` contain the columns assigned positive coefficients by the solver,
@@ -54,7 +59,8 @@ apply, reserving twice the rounding allowance for each inactive gradient.
 Specimens with small margins, or an unreliable or unavailable eigenvalue
 bound, go through the original scalar check and exact repair if required.
 The scalar check forms its own matrix-vector product to preserve the
-rounding used in individual solves.
+rounding used in individual solves. If there are more profiles than channels,
+the full Gram matrix is singular and every specimen gets a scalar check.
 
 One-component fits and batches with any target that needs power-of-two
 rescaling use the scalar path throughout. The
@@ -68,10 +74,12 @@ Refinement uses the supplied binary64 entries as dyadic rationals. It checks
 active coefficients and complementary slackness across the offered columns.
 The search starts with the SciPy support in offered order, drops trailing
 dependent columns, and retains the first independent feasible optimum that
-passes these checks. Known alternative supports are reported in the fit's
-warnings. They can yield the same reconstruction but different exposure
-estimates and screening decisions. A cycle or unrepresentable positive
-coefficient raises an error.
+passes these checks. Refinement can identify an alternative support when a
+single excluded column has zero gradient and lies in the span of the active
+columns. Libretto reports these alternatives in the fit's warnings. They can
+yield the same reconstruction but different exposure estimates and screening
+decisions. Absence of a warning does not establish uniqueness. A cycle or
+unrepresentable positive coefficient raises an error.
 
 ## Measurements on 17 December 2026
 
@@ -80,9 +88,8 @@ two historical workloads. **Discovery** used the single-start predecessor
 of Libretto, before the batch check and medoid restarts. **NNLS catalog**
 used a separate program previously distributed under the Libretto name.
 That program could skip support checks on trial projections used only for
-scoring. Its timings do not measure the sparse KL workflow in Libretto
-0.4.16. See [discovery performance](performance.md) for the current
-benchmark commands.
+scoring. The current sparse KL workflow uses a different solver. See
+[discovery performance](performance.md) for current benchmark commands.
 
 Both benchmarks used their default settings with Python 3.12.2, NumPy
 2.5.5, SciPy 1.18.1 and Numba 0.68.1 on arm64 macOS.
@@ -106,8 +113,8 @@ and 197 and 202 MiB with retained draws. Other changes to projection reuse
 and discovery landed during these measurements. Concurrent work also affects
 timing. The comparisons describe whole workloads.
 
-These timings also predate the reuse of fits for identical spectra, which
-changes the number of solver calls in low-burden resampling.
+The earlier NNLS catalog program later reused fits for identical spectra,
+changing the number of solver calls in low-burden resampling.
 
 For the following medians, each process recorded calls to `nnls` and
 `_refine` over three timed trials after one warm-up. Only the discovery
@@ -134,7 +141,8 @@ The 47 draws at (1, 1) plus the observed fit each require two refinements.
 The second signature was positive in **30 of 100** draws, down from 77.
 For the unpadded (1, 1) target at each of `d = 2⁻¹⁵, 2⁻²⁹, 2⁻⁴⁰`, all
 100 repeated projections refined, compared with zero originally. The same
-held for the three-channel nonzero-residual test. Libretto retains both
-cases in its [numerical tests](../tests/test_libretto_numerics.py).
+held for the three-channel nonzero-residual test. Libretto retains the
+[two-channel case](../tests/test_libretto_numerics.py) and the
+[three-channel case](../tests/test_batch_projection.py) in its tests.
 Each batch of 100 small solves took about 5.3–5.6 ms after the change
 and 1 ms before.

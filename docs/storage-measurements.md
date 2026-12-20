@@ -4,9 +4,11 @@ These measurements cover the bundles tested on 17 December 2026.
 **Discovery** refers to Libretto's predecessor, before pooled rank-one
 fits, repeated starts, medoid restarts and integrated catalog analysis.
 **NNLS calibration** refers to the separate catalog program formerly
-distributed under the Libretto name. Libretto now uses
-[package-versioned results](files.md) and sparse KL matching and refitting. The historical
-sizes and timings below apply only to the earlier programs.
+distributed under the Libretto name. The historical sizes and timings below
+apply only to the earlier programs. Libretto now uses sparse KL matching
+and refitting. See the [current result layout](files.md#result-directory)
+and [compact discovery measurements](performance.md#replicate-memory-during-discovery)
+for the integrated workflow.
 
 Both programs used the same four-specimen test cohort. Screening removed
 the specimen at offset 1. Each of the two passes tested two ranks with

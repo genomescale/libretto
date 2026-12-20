@@ -1,6 +1,6 @@
 # How Cornet and Libretto differ
 
-[How Libretto works](how-libretto-works.md) · [Timing a single fit](#timing-a-single-fit) · [PCAWG comparison](#discovery-on-nine-pcawg-cohorts) · [Sources and versions](#sources-and-versions)
+[Quick start](README.md#quick-start) · [How Libretto works](how-libretto-works.md) · [Timing a single fit](#timing-a-single-fit) · [PCAWG comparison](#discovery-on-nine-pcawg-cohorts) · [Sources and versions](#sources-and-versions)
 
 **Sonata and Libretto fit the same correlation-aware model and update its parameters in the same order.** Their numerical solvers, stopping rules and random draws can affect both runtime and the estimates they return. Even when the workflows select the same number of signatures, the profiles and exposures can differ.
 
@@ -8,7 +8,7 @@ Hu Jin, Benedikt Geiger and colleagues developed [Cornet](https://doi.org/10.648
 
 Libretto includes an independent, from-scratch reimplementation of the [Cornet fitting algorithm](README.md#original-methods). Its discovery workflow adds medoid restarts, one-to-one alignment of profiles, rank selection by channel prediction and sparse KL matching and refitting. This report compares MuSiCal’s `DenovoSig(method="cornet")` with Libretto’s `discover(X, catalog=C)`. Libretto requires a reference catalog for both single-pass and cohort discovery.
 
-**Scope of the measurements.** The [PCAWG comparison](#discovery-on-nine-pcawg-cohorts) used the earlier single-start workflow, an iterative rank-one fit, no medoid restarts, hierarchical consensus and consistency selection. The numerical results describe that historical experiment. Libretto now pools counts directly at rank one, tries several starts at higher ranks and selects a rank from matched catalog panels.
+**Scope of the measurements.** The [timings](#timing-a-single-fit) and [PCAWG comparison](#discovery-on-nine-pcawg-cohorts) describe revision `848a1b0`. Discovery then used a single start, an iterative rank-one fit, no medoid restarts, hierarchical consensus and consistency selection. Libretto now pools counts directly at rank one, tries several starts at higher ranks and selects a rank from matched catalog panels.
 
 | Question | Cornet via MuSiCal and Sonata | Libretto |
 |---|---|---|
@@ -19,9 +19,9 @@ Libretto includes an independent, from-scratch reimplementation of the [Cornet f
 | [How often are all signature–tumor interactions computed?](#which-matrix-products-repeat-during-a-sweep) | Three times per sweep for offsets and activities. | Once per sweep for those same operations. |
 | [When can a fit stop early?](#what-counts-as-convergence) | Once the minimum iteration count and objective-change test are satisfied. | Also requires both vector passes to have converged in the latest iteration. |
 | [Does the same seed give the same fit across packages?](#why-matching-seeds-can-give-different-fits) | Not necessarily. MuSiCal seeds NumPy's global generator for each replicate and passes a separate seed to Sonata. | Uses a dedicated generator per replicate for resampling and initialization. |
-| [What do the reported exposures mean?](#which-estimates-are-returned) | MuSiCal refits contributions to the original counts after Sonata fits the latent activities. | Refits the same counts and checks which coefficients are positive. Detailed fits also preserve the latent model. |
+| [What do the reported exposures mean?](#which-estimates-are-returned) | MuSiCal refits contributions to the original counts after Sonata fits the latent activities. | Fits de novo exposures by nonnegative least squares and named exposures separately by sparse KL. Detailed iterative fits also preserve the latent model. |
 | [How is rank selected?](#how-the-workflows-combine-fits-and-choose-a-rank) | Evaluates the clustering of retained profiles at each candidate group count. | Minimizes channel prediction deviance for matched panels. |
-| [How long did one fit take?](#timing-a-single-fit) | Median 442 ms for 100 sweeps at rank four on a synthetic 96 × 17 matrix. | Median 3.2 ms after warm-up on the same matrix. |
+| [How long did one fit take?](#timing-a-single-fit) | Median 442 ms for 100 sweeps at rank four on a synthetic 96 × 17 matrix. | Median 3.2 ms after warm-up on the same matrix at revision `848a1b0`. |
 | [How closely did the historical results agree?](#discovery-on-nine-pcawg-cohorts) | Provides the reference ranks, profiles and exposures for nine PCAWG cohorts. | Same selected rank in five cohorts with independent draws and seven with shared draws and common postprocessing. |
 
 ## Where Python enters the fitting loop
@@ -36,7 +36,7 @@ A signature vector $u_k$ describes how a mutational signature tends to co-occur 
 
 So **where does execution return to Python?** During one solve, SciPy's [Python Newton-CG loop](https://github.com/scipy/scipy/blob/v1.18.0/scipy/optimize/_optimize.py#L2106-L2185) requests numerical evaluations. Sonata's Python functions call Numba-compiled routines for the [objective](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/_utils_cornet.py#L176-L230), [gradient](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/_utils_cornet.py#L233-L281) and [Hessian](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/_utils_cornet.py#L284-L336). Each routine returns its result to Python. The outer tumor loop itself is already in Python. The number of evaluations within one optimizer call depends on the steps taken.
 
-**In Libretto, Python calls the fitting loop once per start or restart.** [`run_fit`](src/libretto/optimizer.py#L558-L599) prepares the starting values and calls the Numba-compiled solver. The [sweep loop](src/libretto/optimizer.py#L404-L477), both [vector passes](src/libretto/optimizer.py#L264-L343), the Newton steps and the line search all run within that call. On completion, Python has the fitted profiles, activities, vectors, offsets, variance and convergence diagnostics. [Scoring and exposure refitting](src/libretto/optimizer.py#L513-L555) follow separately.
+**In Libretto, Python calls the fitting loop once per start or restart.** [`run_fit`](src/libretto/optimizer.py#L558-L599) prepares the starting values and calls the Numba-compiled solver. The [sweep loop](src/libretto/optimizer.py#L404-L477), both [vector passes](src/libretto/optimizer.py#L264-L343), the Newton steps and the line search all run within that call. On completion, Python has the fitted profiles, activities, vectors, offsets, variance and convergence diagnostics. [Original-scale NNLS projection and scoring](src/libretto/optimizer.py#L513-L555) follow separately.
 
 ### Why the number of calls matters
 
@@ -54,6 +54,8 @@ Libretto [allocates working arrays once per fit](src/libretto/optimizer.py#L404-
 **What can the compiler cache safely?** Libretto keeps each compiled kernel and the Libretto helpers and constants it calls in the same source file. Numba can then see a change to a helper when checking the source of its caller. An [automated test](tests/test_numba_cache.py) checks these dependencies. The cache holds compiled code. Each fit still constructs its own numerical state. Use a [fresh cache](docs/performance.md) when changing compilers or environments.
 
 ## How the numerical solvers differ
+
+The Newton steps here update the signature and tumor vectors in a Cornet fit. Libretto uses a [separate constrained solver](#additional-decisions-in-libretto) for mixtures of catalog references.
 
 The [Cornet supplement](https://www.biorxiv.org/content/10.64898/2026.09.14.751548v1.full.pdf#page=28) reports using Newton conjugate gradient and allows other optimizers. [Sonata supplies SciPy with the full Hessian](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/_utils_cornet.py#L375-L392), the matrix of second derivatives. Libretto uses the same derivatives but builds only the half of the symmetric matrix needed for a direct solve.
 
@@ -91,7 +93,7 @@ g_k =
 -\underbrace{\left(\sum_n \rho_{kn}v_n+u_k/\tau\right)}_{\text{changes with the signature vector}}.
 $$
 
-**Both implementations reuse the fixed term.** [Sonata computes it once for each vector](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/_utils_cornet.py#L363) before invoking SciPy. [Libretto computes it for the whole pass](src/libretto/optimizer.py#L451-L462) with one matrix multiplication, $CV$. It then uses $C^\top U$ for the tumor pass with the updated signature vectors.
+**Both implementations reuse the fixed term.** [Sonata computes it once for each vector](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/_utils_cornet.py#L363) before invoking SciPy. [Libretto computes it for the whole pass](src/libretto/optimizer.py#L456-L459) with one matrix multiplication, $CV$. It then uses $C^\top U$ for the tumor pass with the updated signature vectors.
 
 ### How the solvers choose a step length
 
@@ -240,19 +242,19 @@ For that comparison, `li.fit(Y, k, X=X, draws={"P": P, "U": U, "V": V}, seed=42)
 | [Sonata's `exposures`](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/signature_nmf.py#L101-L114) | Immediately after fitting, this matrix contains latent activities on the fitting scale, with tumors in rows. The fitted model also holds the offsets, vectors and variance. |
 | [MuSiCal's Cornet wrapper](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/cornet.py#L136-L158) | `_H` contains the transposed latent activities. `H` contains a nonnegative least squares refit of the original counts against normalized profiles, with signatures in rows. The wrapper keeps the Sonata model only with `keep_model=True`. |
 | [MuSiCal's `DenovoSig`](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/denovo.py#L832-L838) | For rank `k` and replicate `r`, `_H_raw_all[k][r]` holds latent activities and `H_raw_all[k][r]` holds refitted contributions. The discovery result omits the wrapper's iteration count and convergence flag. |
-| [Libretto's `fit()` and detailed replicates](src/libretto/discovery.py) | `A` contains the latent activities and `H` contains the refitted contributions, both with signatures in rows. Each iterative fit includes `U`, `V`, `a`, `b`, `tau` and the last sweep’s `row_steps` and `row_converged`. |
+| [Libretto's `fit()` and detailed replicates](src/libretto/discovery.py) | `A` contains the latent activities and `H` contains the de novo least squares contributions, both with signatures in rows. Each iterative fit includes `U`, `V`, `a`, `b`, `tau` and the last sweep’s `row_steps` and `row_converged`. |
 | [Libretto’s `discover()`](src/libretto/discovery.py) | Each rank keeps the consensus `W` and `H`. Its `replicates` give the iteration count, convergence, internal error, screening and final original-scale totals, and warnings. With `detail=True`, `fits` also holds each replicate’s winning fit and per-tumor errors. Pooled rank one has no embedding solve. |
-| [Libretto’s matched panel](src/libretto/catalog.py) | `match.B` describes each de novo profile as a mixture of references. `refit.E` gives counts allocated to references on the selected panel. These come from sparse KL fitting on the observed tumor spectra. |
+| [Libretto’s matched panel](src/libretto/catalog.py) | `match.B` fits reference mixtures to **de novo profiles**. A separate sparse KL fit to the **original tumor spectra** gives `refit.E`, the expected mutation counts in full catalog order, with zeros outside the selected panel. |
 
 **To compare latent activities**, save `model.exposures.T.copy()` immediately after Sonata's `fit()`. The first read of [`model.reconstruction_error`](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/signature_nmf.py#L139-L148) on a fresh fit [recomputes and replaces the exposures](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/cornet.py#L64-L82) using the final offsets and vectors. These values can differ from the activities stored at the start of the last sweep. MuSiCal's wrapper captures the earlier values, as does Libretto's `A`.
 
 **To inspect the learned co-occurrence structure**, use Sonata directly or call MuSiCal's Cornet wrapper with `keep_model=True`. [`DenovoSig` uses the wrapper's default](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/denovo.py#L747-L760) and discards the fitted model. For a cohort with at least two specimens, run `result = li.discover(X, catalog=C, min_rank=2, detail=True, seed=42)` and inspect `result.fits[0]` for the first replicate at the selected rank or `result.ranks[0].fits[0]` for the first rank tested. These are individual fits. Correlations between refitted contributions cannot recover the interaction covariance in the latent model.
 
-[MuSiCal](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/denovo.py#L132-L155) and [Libretto](src/libretto/selection.py) repeat the least squares fit after forming each consensus because the combined profiles can differ from any one replicate's profiles. A zero in Libretto's refitted exposures `H`, [written to `exposures.tsv` by the CLI](docs/files.md), means the refit can omit that profile in that tumor. A positive latent activity can coexist with that zero.
+[MuSiCal](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/denovo.py#L132-L155) and [Libretto](src/libretto/selection.py) repeat the least squares fit after forming each consensus because the combined profiles can differ from any one replicate's profiles. A zero in Libretto's de novo exposures `H`, [written to `exposures.tsv` by the CLI](docs/files.md), means the refit can omit that profile in that tumor. A positive latent activity can coexist with that zero.
 
 **Numerical differences can matter near a tie.** [MuSiCal](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/nnls.py#L6-L15) passes the original count vector directly to SciPy's nonnegative least squares solver. [Libretto](src/libretto/optimizer.py#L513-L555) uses unscaled counts for ordinary inputs. It rescales extreme targets by a power of two when the absolute binary exponent returned by `frexp` for their maximum exceeds 256. For one profile the projection has a closed form. With several profiles, [Libretto's batch check](src/libretto/numerics.py) verifies the fitted coefficients across tumors using a common profile matrix. Libretto checks uncertain cases individually and can use exact arithmetic to settle a sign.
 
-A tiny positive contribution and zero may reconstruct nearly identical counts. They can still change the cohort after [screening for outliers](docs/support.md). In a [four-tumor test](tests/test_exposure_signs.py), the second profile has contributions $(0,0,0,1024)$. Removing the last tumor leaves zero total exposure and an undefined Gini coefficient, so the screen stops. Three equal positive rounding errors would instead give a Gini of zero for the remaining tumors and could trigger removal. This is why Libretto checks support even when the residual is small. These checks occur during refitting and leave the relative objective tolerance in the Newton loop unchanged.
+A tiny positive contribution and zero may reconstruct nearly identical counts. They can still change the cohort after [screening for outliers](docs/support.md). In a [four-tumor test](tests/test_exposure_signs.py), the second profile has contributions $(0,0,0,1024)$. Removing the last tumor leaves zero total exposure and an undefined Gini coefficient, so the screen stops. Three equal positive rounding errors would instead give a Gini of zero for the remaining tumors and could trigger removal. This is why Libretto checks support even when the residual is small. These checks occur during the de novo least squares projection and leave the relative objective tolerance in the Newton loop unchanged.
 
 For the generalized Kullback–Leibler error used in filtering, [MuSiCal evaluates the expression directly](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/utils.py#L210-L224). [Libretto uses a series near equality](src/libretto/optimizer.py#L481-L510) to avoid losing small differences by subtraction.
 
@@ -264,9 +266,9 @@ For the generalized Kullback–Leibler error used in filtering, [MuSiCal evaluat
 
 At ranks above one, each bootstrap enters filtering with the best final Cornet objective among its starts. After filtering, Libretto clusters the surviving **whole decompositions** using Ward linkage on distances from optimal one-to-one profile matches. It skips branches under 10% of all survivors when looking for well-separated groups. A split needs mean silhouette at least 0.50. Without a qualifying split it uses one overall medoid. Every survivor competes again from each selected medoid, with its original winner eligible. The filter runs once. [How Libretto works](how-libretto-works.md#why-choose-medoids-twice) gives an example with three outliers.
 
-Libretto then aligns each winner to one overall medoid recomputed after restarts. Every survivor has equal weight in each profile mean. It matches that full consensus by sparse forward KL, takes the union of positive references and measures how well each panel predicts held-out channels. The minimum total Poisson deviance across tumors selects the rank. This uses 100 paired channel splits, a single consensus at every rank and no one-standard-error tolerance. The profile stability diagnostics have no effect on rank selection.
+Libretto then aligns each winner to one overall medoid recomputed after restarts. Every survivor has equal weight in each profile mean. It matches that full consensus by sparse forward KL and takes the union of positive references after any SBS96 cleanup. It then measures how well this panel predicts held-out channels. The minimum total Poisson deviance across tumors selects the rank. This uses 100 paired channel splits, a single consensus at every rank and no one-standard-error tolerance. The profile stability diagnostics have no effect on rank selection.
 
-The [catalog workflow](how-libretto-works.md#which-rank-predicts-the-other-channels) uses a fixed penalty per positive reference, 0.01 for matching and 0.001 for refitting the original counts. It can therefore return a different number of named references from the chosen de novo rank. These decisions are Libretto extensions. The historical comparisons below measured de novo estimates only.
+The [catalog workflow](how-libretto-works.md#which-rank-predicts-the-other-channels) uses the same [KL solver](src/libretto/_kl.py) for all three stages. For a mixture with multiple candidates, 30 expectation–maximization steps initialize the weights for constrained Newton refinement. The objectives differ. Matching and refitting search subsets and charge a penalty per positive reference, by default 0.01 and 0.001 respectively. Prediction fits temporary exposures on the training channels with zero penalty and a fixed panel. The panel can contain more or fewer references than the selected de novo rank. These decisions are Libretto extensions. The historical comparisons below measured de novo estimates only.
 
 Libretto [copies the profile unchanged](src/libretto/selection.py) if a group has one member or all its columns are identical. For other groups, it normalizes the average to sum to one. Avoiding even a redundant normalization can preserve an exact zero in the subsequent exposure refit.
 
@@ -277,6 +279,7 @@ The [MuSiCal selection rule](https://github.com/parklab/MuSiCal/blob/2b0c2469723
 Libretto reports the mean and weakest group silhouettes and the fraction of replicates retained. It scores every rank by channel prediction. A single retained fit receives unit silhouettes by convention. [Libretto warns](src/libretto/discovery.py) that this gives no evidence of agreement between fits in a rank search.
 
 With a **fixed rank**, [MuSiCal still calculates the group count](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/denovo.py#L346-L375). Libretto still matches the consensus, scores its panel and refits the original specimens.
+
 ### When screening can change the cohort
 
 [MuSiCal’s screening function](https://github.com/parklab/MuSiCal/blob/2b0c246972376911893b65868c1b756671ef3436/musical/preprocessing.py#L19-L119) and [Libretto’s `screen(X, H)`](src/libretto/screening.py) divide each contribution by the tumor’s observed burden. They check components with Gini strictly above 0.65. Starting with the highest fraction, they propose a tumor only if excluding it reduces the Gini by more than 0.05. The limit is 20% of the cohort rounded to the nearest integer per component.
@@ -293,11 +296,11 @@ Both workflows default to one worker. [MuSiCal](https://github.com/parklab/MuSiC
 
 With multiple workers, [Libretto](src/libretto/discovery.py) shares a thread pool across ranks. Its compiled solver releases the Python interpreter lock, so independent fits can run concurrently. Idle workers can begin the next rank while the last fits of the current rank finish. Results still enter filtering in rank and replicate order.
 
-This overlap can reduce idle time when some fits take many more sweeps than others. Starting the next rank early preserves the random draws because each random start depends only on the seed, rank, replicate and start index. Restart sources are chosen only after the initial winners at that rank are known.
+This overlap can reduce idle time when some fits take many more sweeps than others. The first start draws from the replicate’s stream after any resampling. Additional starts use their own streams. For fixed inputs and settings these draws are independent of worker completion order. Restart sources are chosen only after the initial winners at that rank are known.
 
 ## Timing a single fit
 
-How much of the difference is visible when both fits perform the same number of sweeps? This small example times the full single-fit calls, including exposure refitting. It excludes discovery, bootstrapping and compilation on first use.
+How much of the difference is visible when both fits perform the same number of sweeps? This example times the full single-fit calls, including the de novo least squares projection. It excludes discovery, bootstrapping and compilation on first use.
 
 The comparison needs [MuSiCal and Sonata](#sources-and-versions) in addition to Libretto. Libretto itself runs independently of both packages.
 
@@ -336,7 +339,7 @@ for fit, seconds in times.items():
 | Warm rank-four fit, 100 sweeps | Median | Range over five runs |
 |---|---:|---:|
 | MuSiCal’s Cornet wrapper with Sonata | 442 ms | 428–460 ms |
-| Libretto | 3.2 ms | 2.9–3.4 ms |
+| Libretto at revision `848a1b0` | 3.2 ms | 2.9–3.4 ms |
 
 The ratio of the two medians was about 138 to 1 on this machine. Both reported 100 iterations. The input and sweep count were fixed, while the initial parameters and the work inside each sweep could differ. A short run can warn about the iteration limit. Use the [ordinary stopping settings](#when-the-whole-fit-stops) for scientific comparisons. The [performance notes](docs/performance.md) discuss warm-up and scaling.
 

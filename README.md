@@ -1,17 +1,200 @@
 # Libretto
 
-Libretto discovers mutational signatures and estimates their contributions
-to individual tumors. It includes **an independent, from-scratch
-reimplementation of the Cornet fitting algorithm** by Jin, Geiger and
-colleagues.
+Libretto learns recurring mutation patterns from a group of tumors.
+It compares these patterns with a catalog of named mutational signatures
+and estimates how many mutations each signature explains in each specimen.
+These estimates are called **exposures**. If you already know which
+signatures to consider, you can go straight to refitting, even for a single
+specimen.
 
-**The workflow around that fitter is new to Libretto.** It combines
-multiple starts and medoid restarts, Hungarian alignment and averaging of
-bootstrap profiles, rank selection by prediction across held-out channels,
-and sparse KL matching and refitting. These are Libretto's design choices.
-The optional Gini screen draws on earlier MuSiCal methods.
+[Quick start](#quick-start) · [Your data](#prepare-your-data) · [Read the results](#read-the-results) · [Troubleshooting](#troubleshooting) · [Guides](#guides)
+
+## Choose a command
+
+| What you have | What you want | Command |
+| --- | --- | --- |
+| Counts for several specimens and a reference catalog | Learn profiles, select their number and estimate named exposures for every specimen | `libretto discover` |
+| The same inputs, with a concern that a few specimens dominate discovery | Screen the first result and repeat discovery once if specimens are removed | `libretto cohort` |
+| Counts and a known catalog or previously matched panel | Estimate named exposures without learning new profiles | [`libretto refit`](#refit-a-specimen) |
+| Profiles from another analysis and a catalog | Identify which reference signatures explain the profiles | [`libretto match`](#match-existing-profiles) |
+
+Use [the advanced guide](docs/advanced.md) for a single optimization
+(`fit`), screening alone (`screen`) and rank limits. You can also
+[run the quick start in Python](docs/advanced.md#run-a-cohort-in-python).
+
+## Quick start
+
+Use Python 3.11 or newer in an active virtual environment. From the
+Libretto checkout containing [pyproject.toml](pyproject.toml), run
+
+```sh
+python -m pip install .
+libretto --version
+```
+
+The example has three specimens and two mutation categories, called
+**channels**. The **rank** is the number of patterns Libretto learns.
+Here we try ranks 1 and 2 with
+[short settings](examples/short.json) to demonstrate the files quickly.
+The first fit can take longer while Numba compiles the numerical code.
+Each analysis needs a **new output directory**.
+
+```sh
+libretto cohort --counts examples/counts.tsv --catalog examples/catalog.tsv \
+    --settings examples/short.json --max-rank 2 --seed 17 --output-dir discovery
+```
+
+Open `discovery/initial_rank_selection.tsv`. Both candidate ranks offer
+the same two signatures, A and B. Their prediction scores tie, so Libretto
+selects the smaller rank, **one learned profile**. The screen keeps all
+three specimens.
+
+Now open `discovery/initial_named_exposures.tsv`. Each specimen has 40
+mutations. The refit estimates a different mix of **two named signatures**
+for each one.
+
+| Estimated mutations | S1 | S2 | S3 |
+| --- | ---: | ---: | ---: |
+| A | 36.7 | 28.3 | 11.7 |
+| B | 3.3 | 11.7 | 28.3 |
+
+These are expected counts, so they can be fractional. For example, A
+accounts for about 92% of S1. The two bootstraps and ten-iteration limit
+in this example are for learning the interface. For a real run, start
+with `libretto defaults` and [choose settings for your data](docs/advanced.md#configure-discovery).
+
+## Prepare your data
+
+Provide your own reference catalog. Both tables use **one row per mutation
+channel**. The first column holds unique channel labels and the first row
+contains column names. Use TSV or CSV, optionally gzip-compressed.
+
+| Table | Remaining columns | Values |
+| --- | --- | --- |
+| [Counts](examples/counts.tsv) | One per specimen | Observed mutation counts. Use the original counts for bootstrapping. |
+| [Catalog](examples/catalog.tsv) | One per reference signature | Nonnegative channel weights. Libretto normalizes each column to sum to one. |
+
+Match the channel definitions and genomic context of your catalog to your
+data. The command line aligns rows by label. In Python, put both matrices
+in the same row order. Discovery needs at least two channels and catalog
+support for every row. The default bootstrap and cohort screening also
+require a positive total in every specimen. See [input formats](docs/files.md#labeled-tables)
+for labels, missing values and optional metadata.
+
+To keep every specimen in one discovery pass, replace the example paths
+below with your own files. The defaults run 160 replicates per rank and
+test up to 20 ranks. [Estimate the work](docs/performance.md#estimating-work)
+before starting a large analysis.
+
+```sh
+libretto discover --counts counts.tsv --catalog catalog.tsv \
+    --seed 17 --output-dir analysis
+```
+
+### Refit a specimen
+
+Select one column by its exact header. Omit `--sample-id` to fit all
+columns. This example offers both reference signatures to S1.
+
+```sh
+libretto refit --counts examples/counts.tsv --sample-id S1 \
+    --catalog examples/catalog.tsv --output-dir refit-S1
+```
+
+Read `refit-S1/S1_signature_exposures.tsv` for the expected counts,
+fractions and assignment flags. A positive estimate sets `Assigned` to
+true. The flag alone gives no measure of uncertainty.
+
+For an SBS96 analysis, you can instead supply a GRITIC mutation table for
+one specimen. It needs `Ref`, `Alt` and a pyrimidine-oriented `Context`
+such as `TCA>T`. Replace the example ID and paths with your own.
+
+```sh
+libretto refit --mutation-table SAMPLE_mutation_table.tsv --sample-id SAMPLE \
+    --catalog signatures_SBS96.tsv --output-dir refit-SAMPLE
+```
+
+You can pass the resulting `SAMPLE_signature_exposures.tsv` to SIGTIC
+with `--signature-exposures` and the same SBS96 catalog.
+See [specimen outputs](docs/files.md#specimen-outputs) for reconstruction
+and assignment probabilities.
+
+### Match existing profiles
+
+A **panel** is the set of reference names used to explain at least one
+profile. To restrict a refit to this panel, pass the saved match directory
+and the same catalog. Here the profiles come from the quick start.
+
+```sh
+libretto match --profiles discovery/initial_profiles.tsv \
+    --catalog examples/catalog.tsv --output-dir matched
+libretto refit --counts examples/counts.tsv --catalog examples/catalog.tsv \
+    --match matched --output-dir refitted
+```
+
+Both discovery commands already perform matching and refitting. Use
+these separate steps when you have profiles from another source or want to
+apply a panel to other specimens.
+
+## Read the results
+
+For `discover`, use the filenames below. For `cohort`, use the
+`cleaned_` tables if a second pass ran, otherwise use `initial_`.
+The initial tables always cover the original cohort.
+
+| Question | File | What to look for |
+| --- | --- | --- |
+| How many profiles did Libretto learn? | `rank_selection.tsv` | The selected rank, its mean prediction loss and how many retained fits converged. |
+| What do the learned profiles look like? | `profiles.tsv`, `exposures.tsv` | Channel distributions and de novo contributions per specimen. Component numbers are local to this solution. |
+| Which references explain each profile? | `matches.tsv` | Each column gives the fitted mixture of named signatures for one profile. |
+| How much did each named signature contribute? | `named_exposures.tsv`, `fractions.tsv` | Expected mutation counts and shares of the specimen total, with one row per catalog signature. |
+
+Keep the entire output directory. To check which specimens are in the
+final result and inspect any warnings, load the quick start in Python.
+
+```python
+import libretto as li
+
+run = li.load("discovery")
+print(run.final.pass_name, run.final.specimens)
+print(run.final.rank, run.final.match.panel)
+print(run.final.refit.E.round(1))
+print(run.removed, run.warnings)
+```
+
+Read [how rank selection works](docs/advanced.md#how-libretto-selects-signatures)
+before interpreting the score. The catalog helps determine the winning
+rank. A low prediction loss alone cannot establish that an individual
+signature was correctly identified.
+
+## Troubleshooting
+
+| What happened | What to check |
+| --- | --- |
+| The command says the destination exists | Choose a fresh `--output-dir`, including when the existing directory is empty. |
+| The catalog cannot explain a channel | Check the labels and orientation, then look for an all-zero row or a restricted panel that lacks support. |
+| A specimen disappeared from the final table | Inspect `run.removed` and the initial tables. Use `discover` to keep the full population. |
+| A fit reached the iteration cap | Check whether it contributed to the selected rank. Review [convergence and stability](docs/advanced.md#inspect-a-run) before interpreting exposures. |
+| The selected rank is at a search boundary | Review nearby ranks and the number of specimens. See [rank limits](docs/advanced.md#configure-discovery). |
+| A saved discovery fails to load after an update | Keep the complete output directory. Check the [recorded prediction method](docs/files.md#result-directory), especially for runs labeled 0.4.17. |
+
+Use `libretto COMMAND --help` for options. Progress and warnings go to
+standard error. Add `--details` for more progress information.
+
+## Guides
+
+- [Advanced usage and Python](docs/advanced.md) covers discovery settings, fitting, screening and reproducibility.
+- [File reference](docs/files.md) describes matrix formats, saved analyses and result tables.
+- [How Libretto works](how-libretto-works.md) follows the calculations from a count matrix to named exposures.
+- [How Cornet and Libretto differ](libretto-method-comparison.md) compares fitting algorithms and explains the historical experiments.
+- [Developer guide](docs/development.md) maps the implementation to the specification, tests and benchmarks.
 
 ## Original methods
+
+Libretto independently implements the Cornet fitting algorithm. Its
+workflow combines multiple starts, medoid restarts, alignment and averaging
+of profiles, channel prediction and sparse catalog fitting. The optional
+Gini screen draws on MuSiCal.
 
 Please credit the original authors when using these methods. The first two
 authors of each paper contributed equally.
@@ -27,310 +210,4 @@ authors of each paper contributed equally.
 
 The [Sonata](https://github.com/parklab/Sonata) implementation of Cornet
 and [MuSiCal](https://github.com/parklab/MuSiCal) are the original software.
-Libretto was developed independently. It does not call either package.
-
-## Method guides
-
-- [How Libretto works](how-libretto-works.md) follows a tumor count matrix
-  through model fitting, consensus, rank selection and catalog exposures.
-  It includes a worked iteration and a way to compare two discoveries.
-- [How Cornet and Libretto differ](libretto-method-comparison.md) compares
-  the published algorithm and the Sonata and MuSiCal implementations with
-  Libretto, including numerical decisions and evidence from cohort analyses.
-
-## What Libretto does
-
-Discovery requires a **channel-by-specimen count matrix** and a
-**reference catalog** with one signature per column. At each candidate
-rank, Libretto learns profiles from the counts, filters replicate fits by
-median absolute deviation (MAD), and aligns the surviving winners to their
-overall medoid by Hungarian matching. It averages the aligned profiles and
-estimates de novo exposures by nonnegative least squares (NNLS).
-
-Libretto matches each consensus to the catalog, selects the rank with the
-lowest held-out channel deviance, and refits the selected panel to estimate
-named exposures. The catalog therefore affects which rank wins. The
-single-pass command `discover` analyzes every specimen. The `cohort`
-command also screens the de novo exposures for concentrated outliers and
-can repeat discovery once on the remaining specimens.
-
-The [clean-room specification](libretto-clean-room-specification.md)
-defines Libretto's algorithms and numerical conventions.
-[Conformance tests and benchmark results](docs/numerics.md) cover the numerical core.
-[Discovery performance](docs/performance.md) describes workspace reuse,
-worker scheduling, compilation and the profiling commands.
-
-## Quick start
-
-Run these commands from the Libretto checkout in an activated Python
-environment with Python 3.11 or later. The first fit includes
-Numba compilation. The example uses a two-channel catalog for the
-three specimens in `examples/counts.tsv`.
-
-```sh
-python -m pip install -e '.[test]'
-libretto defaults
-libretto cohort --counts examples/counts.tsv --catalog examples/catalog.tsv \
-    --settings examples/short.json --max-rank 2 --seed 17 --workers 2 --output-dir discovery
-```
-
-The command overrides the example's rank limit to compare ranks 1 and 2.
-Two bootstraps per rank and a ten-iteration cap demonstrate the file
-format. For a scientific analysis choose a rank range and convergence
-settings appropriate to the data. Read the saved cohort in Python.
-
-```python
-import libretto as li
-
-counts = li.read_matrix("examples/counts.tsv", numeric="counts")
-run = li.load("discovery")
-final = run.final
-print(final.rank, final.selection.channel_deviance, final.warnings)
-print(final.W, final.H)                  # de novo profiles and exposures
-print(final.match.panel, final.match.B)  # reference names and profile mixtures
-print(final.refit.E, final.refit.fractions)
-checked = li.verify(counts, discovery=run, pass_name=final.pass_name)
-print(checked.scope, checked.positions)
-```
-
-In this example both ranks match the same panel, `A` and `B`. Their
-channel prediction scores tie, so rank one wins. The three specimens
-still get different named exposures. The equivalent Python analysis
-accepts the catalog directly.
-
-```python
-catalog = li.read_matrix("examples/catalog.tsv")
-run = li.discover_cohort(counts, catalog=catalog, min_rank=1, max_rank=2,
-                         replicates=2, min_iter=2, max_iter=10, check_interval=1,
-                         seed=17, workers=2)
-li.save(run, "python-discovery")
-```
-
-For independently obtained profiles, use `match` and `refit` separately.
-The example reuses the initial pass so the counts include every specimen.
-
-```sh
-libretto match --profiles discovery/initial_profiles.tsv --catalog examples/catalog.tsv --output-dir matched
-libretto refit --counts examples/counts.tsv --catalog examples/catalog.tsv --match matched --output-dir refitted
-```
-
-```python
-profiles = li.read_matrix("discovery/initial_profiles.tsv")
-matched = li.match(profiles, catalog)
-refitted = li.refit(counts, catalog, panel=matched.panel)
-```
-
-Omitting `--match` or `panel` fits against the whole catalog. The subset
-search has exponential worst-case cost. Pass the matched panel to limit
-the refit to the candidates identified during discovery. Catalog
-channels must have the same identities as the target channels. The CLI
-aligns labeled rows automatically. In Python, supply both matrices in the
-same channel order.
-Every reference needs positive total mass. The allowed references must
-cover every channel occupied by the target. Discovery assigns positive
-mass to every profile channel, including ones with zero observed counts.
-A discovery catalog therefore needs collective support across all rows
-and at least two channels.
-
-## Standalone tables and GRITIC inputs
-
-Conventional count and catalog tables work directly. Use tab- or
-comma-separated text, optionally gzip-compressed. The first column holds
-channel labels. The remaining headers identify **specimens** in counts
-and **signatures** in the catalog. Each count column contains one specimen's
-observations. Put interval bounds in the reconstruction table. A suffix such
-as `_CI_Low` is part of a specimen name. No pipeline workspace, metadata file
-or bundled catalog is required. See the [matrix examples](docs/files.md#labeled-tables).
-
-Use `--sample-id` to select one column, or supply a GRITIC mutation table
-with `Ref`, `Alt` and `Context` for one specimen. Each example runs a
-standalone refit.
-
-```sh
-libretto refit --counts examples/counts.tsv --sample-id S1 \
-    --catalog examples/catalog.tsv --output-dir refit-S1
-
-libretto refit --mutation-table SAMPLE_mutation_table.tsv --sample-id SAMPLE \
-    --catalog signatures_SBS96.tsv --output-dir refit-SAMPLE
-```
-
-For one specimen with a portable ID, the output includes
-`SAMPLE_signature_exposures.tsv` and `SAMPLE_signature_assignment.json`.
-Use the exposure table with SIGTIC's `--signature-exposures` and the same
-SBS96 catalog. For a whole cohort, omit `--sample-id` and use the
-signature-by-specimen matrices. Supply `--cohort-id` on discovery to
-prefix its tables.
-
-Progress and warnings go to stderr. Use `--details` for per-rank progress,
-`--retain-fits` to store each winning bootstrap fit and its per-specimen
-errors, or `--no-diagnostics` to omit the CLI run report while retaining the
-native decision evidence. Use `--debug` for tracebacks. On success an analysis prints one completion
-line to stdout. `defaults` prints JSON. The [output guide](docs/files.md#result-tables)
-describes rank selection, assignment probabilities and reconstruction files.
-
-## Operations
-
-| Python | CLI | Inputs and result |
-| --- | --- | --- |
-| `fit(Y, rank, X=None)` | `fit --prepared Y.tsv --rank 2 [--counts X.tsv]` | One prepared matrix, with optional original exposure target. No second preparation. |
-| `discover(X, catalog=C)` | `discover --counts X.tsv --catalog C.tsv` | One pass on every column. Set `min_rank=max_rank=K` to fix the rank. |
-| `screen(X, H)` | `screen --counts X.tsv --exposures H.tsv` | Proposals and evidence on original-scale exposures. No removal or random draws. |
-| `discover_cohort(X, catalog=C)` | `cohort --counts X.tsv --catalog C.tsv` | Initial pass, screen on de novo exposures, optional cleaned pass and final estimate. |
-| `match(W, C)` | `match --profiles W.tsv --catalog C.tsv` | Sparse KL profile mixtures and the union of positive references. |
-| `refit(X, C, panel=...)` | `refit --counts X.tsv --catalog C.tsv [--match DIR]` | Per-specimen sparse KL fractions and expected counts. |
-| `defaults()` | `defaults` | Show the scientific defaults for discovery. |
-
-All analysis commands require `--output-dir NEW_DIRECTORY`. The CLI checks for
-an existing destination before fitting. Run a command with
-`--help` for individual overrides. For `fit`, `discover` and `cohort`, use a
-JSON object with the Python keyword names for `--settings`. CLI overrides
-take precedence. For example,
-`--no-bootstrap --normalize --burden-multiplier none` means retain the original
-columns, normalize each positive column and disable common scaling.
-
-Python also accepts two-dimensional NumPy arrays or
-`Matrix(values, rows=None, cols=None, positions=None, channel_system=None)`.
-The first two label sequences identify channels and specimens for count data.
-Positions refer to original specimen columns, counted from zero. Matrix data
-must be finite and nonnegative. Discovery requires positive mass. Fractional counts are
-valid. Screening and resampling require a positive burden per specimen.
-Bootstrapping fractional columns rounds each total to the nearest integer
-with ties to even. Fitting proportions with resampling can therefore give
-only one draw per specimen. For very large burdens and extremely rare
-channels, check the [sampling limits](docs/numerics.md#extreme-burdens).
-
-## Configuring discovery
-
-Ranks run from 1 through min(20, specimen count). Both discovery commands
-default to 160 bootstrap replicates per rank. Above rank one, four random
-starts compete on each draw. Each start draws independent
-[signature profiles](how-libretto-works.md#how-are-the-starting-profiles-chosen)
-from a uniform Dirichlet distribution and fresh Gaussian embedding vectors.
-The best fit enters the MAD filter. Libretto picks
-up to four medoids from the survivors and tries each on every surviving
-draw. The original winner remains eligible. Set `--starts 1 --max-medoids 0`
-for a single start without restarts. Discovery at rank one pools the
-prepared counts directly.
-
-Pass only the settings you want to override. `li.defaults()` lists the
-discovery defaults. Each pass records its effective settings.
-`seed` is an unsigned 64-bit integer, generated when omitted.
-`workers` defaults to one. With multiple workers, fits can overlap across
-two adjacent ranks and the coordinator can compute a summary while the
-pool runs. `detail=True` (CLI `--retain-fits`) retains the winning fit for every replicate,
-including those excluded by the filter.
-
-| Setting | Choices |
-| --- | --- |
-| `embedding_dimension` | The [dimension of the signature and specimen vectors](how-libretto-works.md#what-the-vectors-let-the-model-learn) follows the candidate rank by default (`None`). Set a positive integer such as `embedding_dimension=2` or `--embedding-dimension 2` to fix it across ranks. |
-| `filter_multiplier` | Nonnegative multiplier for the unscaled MAD, default 5. Keep a replicate when its initial winner's error minus the median is at most this multiple of the MAD. |
-| `replicates`, `starts`, `max_medoids` | Positive replicate and start counts. Zero disables medoid restarts, one uses just the overall medoid, larger caps allow multiple groups. |
-| `channel_seed` | Unsigned 64-bit seed for 100 bidirectional channel partitions, default 0, independent of the discovery seed. |
-| `match_penalty`, `refit_penalty` | Positive penalties per active reference, defaults 0.01 and 0.001. Each standalone command uses `--penalty`. |
-| `match_cleanup` | Automatic for 96 channels unless another channel system is declared. Use `--no-match-cleanup` to disable, or `--no-cleanup` with `match`. |
-
-Channel minimum scores one matched panel per rank using the full consensus.
-For prediction, Libretto puts named channels in a standard order. It uses
-the suite order for the complete SBS96 label set and otherwise sorts
-integers numerically before strings in lexicographic order. Unnamed channels
-keep their input order. This ordering applies only to prediction. Discovery
-draws and exported profiles still follow the input rows.
-
-Each catalog signature is normalized to unit mass across all channels before
-splitting. Every rank uses the same 100 partitions. Libretto predicts each
-half of the channels from the other half, then chooses
-the lowest total deviance across specimens. Equal totals favor smaller
-ranks. The score measures prediction conditional on a panel learned from
-all channels. It uses neither replicate blocks nor a standard-error cutoff.
-
-For controlled experiments, omit `draws` to generate all draws or pass a
-mapping. Empty mappings are valid. Explicit `None`, `False`, zero and
-lists in place of mappings are errors. Use Python to supply the integer
-and tuple keys needed for discovery.
-
-- `fit` accepts a mapping with any of `P`, `U` and `V`.
-- `discover` accepts `draws={"fits": {(rank, replicate): draw_dict}}`.
-  Each replicate can supply a `bootstrap` count matrix when resampling is enabled.
-  Supplied `P`, `U` and `V` apply to the first start only. Pooled rank
-  one accepts only the bootstrap draw.
-  Use integer ranks in the search grid and integer replicate indices starting
-  at zero. Booleans are invalid indices.
-- `discover_cohort` accepts separate `initial` and `cleaned` entries, each
-  following the discovery rules. Cleaned draws require a cleaned pass and
-  must fit its surviving population.
-
-The diagnostics identify supplied draws. Retain their inputs for replay.
-
-The standalone `assignment(cost)` helper accepts finite signed real costs
-with at least as many columns as rows. Masked entries and integers that
-lose precision in binary64 are rejected. Ties between equal total costs
-use the lexicographically first column sequence.
-
-## Outputs and verification
-
-Results are read-only records with named fields. Each selected solution
-includes `W` (channels × components), `H` (components × specimens), errors,
-supports and silhouettes. `ranks` contains the other consensuses and replicate
-evidence. `selection` explains the decision. Cohorts expose `initial`,
-`cleaned` (possibly `None`), `final`, `proposed` and `removed`. Flags always
-identify components from the initial pass.
-
-The [stability diagnostics](how-libretto-works.md#can-an-exact-reconstruction-be-unstable)
-report group silhouettes and the retained fraction. Only held-out channel
-loss chooses K. The Ward rules for choosing restart medoids are separate.
-
-Each entry in `ranks` records the matched panel and its per-specimen
-`channel_loss`. Each pass has `match.raw_B` and `match.B` before
-and after cleanup, plus `refit.E` and `refit.fractions` in full catalog
-order. For a standalone refit, `li.reconstruct(counts, catalog, refitted)`
-returns fitted channel counts, conditional signature probabilities and
-cosine similarity with specimens on the first axis.
-Use `H` for de novo components and `refit.E` for named signature counts.
-`Assigned` means a positive exposure. A study can apply a separate threshold
-such as a 1% fraction to score presence F₁. Pipeline bootstrap intervals
-condition on the selected panel and penalty.
-Read the [table guide](docs/files.md#result-tables) for filenames
-and units. For every rank, inspect `restart_medoids` and each replicate's
-`screen_error`, `start_objectives`, `restart_objectives` and `restart_from`
-to see how restarts changed the results.
-
-During an automatic rank search, a rank with only one retained fit gets
-a warning. Its silhouettes equal one by convention. Warnings distinguish
-iteration caps on the selected consensus from caps on discarded ranks.
-For isolated fits and detailed iterative fits, `initial_objective` is the
-baseline. `last_checked_objective` evaluates the final iterate. If a cap
-falls between scheduled checks, Libretto evaluates that iterate for the
-comparison between starts without an extra convergence test.
-
-See [the file format](docs/files.md) for conventional matrices, metadata and saved
-results. Use `save(result, path)` and `load(path)` for lossless storage.
-`verify(X, discovery=result, pass_name="cleaned")` checks the original
-population and selects survivors. Alternatively pass `W`, optional `H` and
-`diagnostics=load_diagnostics(path)`. Two passes require a pass choice.
-An explicitly identified survivor subset can verify that population alone.
-For a complete cohort, `verify_cohort(X, discovery=run)` checks both passes
-once and returns verified `initial` and optional `cleaned` observations.
-Verification reconciles retention, selection and screening evidence.
-Checking X, W and H alone cannot verify named exposures without the catalog.
-See [saved analyses](docs/files.md#result-directory) for methods, producer
-version and file integrity checks.
-A run's `experiment_id` binds the passes and survives reload.
-Independent executions receive different identifiers even with identical
-scientific inputs and seeds.
-
-## Verification suite
-
-```sh
-python -m pytest -q
-python benchmarks/benchmark.py
-```
-
-| Specification | Additional implementation checks |
-| --- | --- |
-| §§1, 8, 9 | [Discovery and screening](tests/test_discovery.py) covers labels, integer totals, fixed draws, convergence, Gini boundaries, rejected removals and failed second passes. |
-| §§10–11 | [Files and evidence](tests/test_files.py) covers CLI settings, typed TSVs and contradictory diagnostics. Discovery tests also cover interrupted publication, altered arrays, seed replay and workers. |
-| §§2–7 and numerical appendix | [Numerical checklist](docs/numerics.md) maps optimizer, grouping and rank rules to their tests. |
-| §§5–8 | [Medoid inference](tests/test_medoid.py), [channel prediction](tests/test_prediction.py), [sparse KL](tests/test_kl.py) and [catalog commands](tests/test_catalog_cli.py) exercise the catalog workflow. |
-
-Reproducibility is checked within a numerical build. Different libraries
-or processors can yield different solutions from the same seed.
+Libretto does not call either package.

@@ -1,12 +1,12 @@
 # How Libretto works
 
-**From tumor mutation counts to a set of signatures and patient-level exposures**
+**From tumor mutation counts to de novo profiles and named exposures**
 
-[Libretto implementation](src/libretto/) · [Specification](libretto-clean-room-specification.md) · [Methods and evidence](#what-the-evidence-establishes)
+[Quick start](README.md#quick-start) · [Advanced use](docs/advanced.md) · [Specification](libretto-clean-room-specification.md) · [Methods and evidence](#what-the-evidence-establishes)
 
 Libretto learns recurring patterns of mutations from a cohort of tumors. It then estimates how much each pattern contributes to each tumor. A study of APOBEC-associated mutagenesis, for example, might ask whether two patterns can be distinguished and whether the same patients show high activity of both. Those questions depend on different parts of the analysis.
 
-[Libretto](README.md) includes an independent, from-scratch reimplementation of the [Cornet fitting algorithm](README.md#original-methods). Libretto’s new catalog workflow uses the resulting fits to choose medoid restarts, align and average profiles, select the number of signatures by channel prediction and estimate named exposures by sparse KL refitting. This guide follows those decisions from the counts to the reported exposures. [How Cornet and Libretto differ](libretto-method-comparison.md) compares the workflow with Sonata and MuSiCal.
+[Libretto](README.md) includes an independent, from-scratch reimplementation of the [Cornet fitting algorithm](README.md#original-methods). Libretto’s discovery workflow uses the resulting fits to choose medoid restarts, align and average profiles, select the number of signatures by channel prediction and estimate named exposures by sparse KL refitting. This guide follows those decisions from the counts to the reported exposures. [How Cornet and Libretto differ](libretto-method-comparison.md) compares the workflow with Sonata and MuSiCal.
 
 | Start with a research question | Follow the computation |
 |---|---|
@@ -41,6 +41,8 @@ $$
 Each column of $W$ is a **profile**, a distribution over mutation channels that sums to one. Each column of $H$ lists the fitted **exposures**, or contributions of the signatures to one tumor. With original mutation counts as input, a contribution of 100 means the component contributes 100 expected mutations to the reconstruction. The calculation does not identify which 100 variants came from that process. An exposure here is a statistical estimate and need not denote a dose of an environmental agent.
 
 **De novo discovery** learns both matrices from the cohort. The proposed component count $K$ is called the rank. The essential difficulty is that observing their product may reveal much less about the factors than one might expect.
+
+**Reading a discovery result.** The columns of `run.W` are the learned profiles and the rows of `run.H` give their [de novo exposures](#from-latent-activity-to-reported-exposure) by tumor. For [named signatures](#which-rank-predicts-the-other-channels), `run.match.B` describes each learned profile as a mixture of catalog references. Read `run.refit.E` for the expected mutation counts attributed to those references in individual tumors. A single learned profile can match several references, so the selected rank and the panel size can differ.
 
 ### Two different reasons for ambiguity
 
@@ -95,11 +97,12 @@ flowchart TD
     X["Original tumor counts X"] --> Y["Prepare one bootstrap replicate"]
     Y --> Fit["Choose the best of four starts at K above 1"]
     Y --> One["Pool channels across tumors at K = 1"]
-    Fit --> Filter["Project onto X by NNLS and filter replicates by KL error"]
+    Fit --> Filter["Fit exposures on X by NNLS and filter replicates by KL error"]
     One --> Filter
     X --> Filter
     Filter --> Restart["Above K = 1, try each restart medoid on every survivor"]
     Restart --> Pool["Align winners to their overall medoid and average profiles"]
+    Filter -->|K = 1| Pool
     Pool --> H["Estimate de novo H by NNLS on X"]
     Pool --> Match["Match consensus profiles by sparse KL"]
     C["Reference catalog"] --> Match
@@ -125,7 +128,7 @@ The $(k,j)$ entry is $\tau u_k^\top u_j$. For nonzero vectors the cosine of thei
 
 The covariance has rank at most $\min(K,D)$. The [Cornet preprint, p. 17](https://www.biorxiv.org/content/10.64898/2026.09.14.751548v1.full.pdf#page=17) reports using $D=K$ in every analysis. This is Libretto's default. Setting `embedding_dimension` to a positive integer fixes $D$ throughout the rank search. For example, at $K=6$ with $D=2$, the model still learns six channel profiles. Each profile and each tumor has a two-coordinate vector. Reducing $D$ at fixed $K$ restricts the patterns of co-occurrence the model can express. For instance, with $D=1$, every nonzero interaction is a multiple of the same random quantity, so each pair of nonzero interactions has correlation +1 or −1 under the model. This is a strong assumption even if the solver runs faster. Increasing $D$ beyond $K$ adds parameters without increasing the maximum rank of the covariance matrix.
 
-Rotating all the vectors together leaves every dot product unchanged. There is no unique coordinate for smoking, age or a repair defect. An [isolated fit](src/libretto/discovery.py) returns `U`, `V`, `a`, `b` and `tau`. Setting `detail=True` in discovery keeps them in each rank's `fits`. Each fit has its own coordinates. Raw embeddings from different fits cannot be averaged meaningfully without accounting for this freedom to rotate. A consensus combines profiles and has no single set of embeddings.
+Rotating all the vectors together leaves every dot product unchanged. There is no unique coordinate for smoking, age or a repair defect. An [isolated fit](src/libretto/discovery.py) returns `U`, `V`, `a`, `b` and `tau`. With `detail=True`, discovery keeps these quantities in `rank.fits` for ranks above one. The pooled rank-one fit has no embeddings. Each fit has its own coordinates. Raw embeddings from different fits cannot be averaged meaningfully without accounting for this freedom to rotate. A consensus combines profiles and has no single set of embeddings.
 
 Correlating rows of $H$ measures empirical co-activity in the reported contributions. Absolute contributions share variation in tumor burden, fractions share a denominator, and taking logarithms requires a decision about zeros. None of these operations recovers $\tau UU^\top$.
 
@@ -145,7 +148,7 @@ The DNA sequence also influences the observed spectrum. A trinucleotide that is 
 
 `discover(X, catalog=C)` runs one discovery pass on the full cohort. The optional [`discover_cohort(X, catalog=C)`](src/libretto/discovery.py) first runs the same discovery, then examines the **de novo NNLS exposures** of its selected consensus. Every tumor needs a positive original burden for this analysis. For each component separately, Libretto divides its exposure in each tumor by that tumor's **observed mutation total**. The sum of the tumor's fitted exposures across components can differ from this denominator.
 
-The [screen](src/libretto/screening.py#L16-L94) measures concentration with the Gini coefficient of these ratios. A component with an initial Gini above 0.65 qualifies for testing. Libretto tentatively drops the largest ratio, taking the later input position first at a tie. It proposes that tumor for removal only if the Gini falls by **more than 0.05**. It repeats on the remaining ratios until the first failed test or a cap of 20% of the original cohort, rounded to the nearest integer per component. A set of all zeros has undefined Gini and stops testing.
+The [screen](src/libretto/screening.py#L18-L95) measures concentration with the Gini coefficient of these ratios. A component with an initial Gini above 0.65 qualifies for testing. Libretto tentatively drops the largest ratio, taking the later input position first at a tie. It proposes that tumor for removal only if the Gini falls by **more than 0.05**. It repeats on the remaining ratios until the first failed test or a cap of 20% of the original cohort, rounded to the nearest integer per component. A set of all zeros has undefined Gini and stops testing.
 
 For sorted ratios $r_1\leq\cdots\leq r_m$ the Gini coefficient is
 
@@ -173,7 +176,7 @@ The cap applies separately to each component. The union of all proposals can the
 
 Libretto combines proposals across components. If at least one tumor was proposed and at least two would remain, it runs discovery once more on the surviving original columns in order. The cleaned pass uses the same settings and restarts the same random streams, capping the rank grid at the new cohort size. It receives no further screen. An invalid cleaned grid fails the experiment. When there are no proposals or too few survivors, the initial result stands.
 
-Inspect `result.initial`, `result.diagnostics.screen`, `result.proposed`, `result.removed` and `result.cleaned` together. Each pass has its own rank and component labels. The `result.final` field gives the cleaned result when available and the initial result otherwise. To examine proposals for an existing exposure matrix alone, use `screen(X, H)`. Concentration is evidence about a signature's distribution in this cohort. A rare process of biological interest can also trigger the screen.
+Inspect `result.initial`, `result.diagnostics.screen`, `result.proposed`, `result.removed` and `result.cleaned` together. Each pass has its own rank and component labels. The `result.final` field gives the cleaned result when available and the initial result otherwise. A cleaned pass includes only the surviving tumors. Use `result.initial` for estimates covering the entire original cohort. To examine proposals for an existing exposure matrix alone, use `screen(X, H)`. Concentration is evidence about a signature's distribution in this cohort. A rare process of biological interest can also trigger the screen.
 
 ### Three operations that are easy to confuse
 
@@ -397,7 +400,7 @@ After combining replicate profiles, Libretto performs NNLS again with the consen
 
 For $K>1$, Libretto prepares each draw once and fits it from four starts by default. The highest objective at the final iterate wins. An exact tie goes to the earlier start. This comparison uses the fitted Cornet model, including its embedding prior. Two fits that score similarly there can give different NNLS reconstructions of the original counts.
 
-At $K=1$ in discovery, the one profile comes directly from pooling each channel across the prepared, floored counts and normalizing. This takes zero optimization sweeps and skips all starts and restarts. An isolated `fit` still runs the iterative optimizer at any rank.
+At $K=1$ in discovery, [Libretto pools](src/libretto/discovery.py) each channel across the prepared, floored counts. It normalizes the pooled spectrum, applies the same floor to the probabilities and normalizes again for $W$. This takes zero optimization sweeps and skips all starts and restarts. An isolated `fit` still runs the iterative optimizer at any rank.
 
 At rank $K$, let $e_r$ be the total original-scale KL error for the initial winner of replicate $r$, before restarts. The [median absolute deviation (MAD) filter](src/libretto/selection.py) computes the median $m$ and, with the default multiplier of 5, retains fits satisfying
 
@@ -413,7 +416,7 @@ Use `filter_multiplier` to set a nonnegative multiplier. A run with only one rep
 
 A medoid is a real fitted decomposition. To measure the distance between two fits at the same rank, find the one-to-one pairing of profiles that minimizes the sum of cosine distances, then divide by $K$. This Hungarian matching removes arbitrary component order. The medoid of a group has the smallest total distance to the other fits in that group. The earliest replicate wins a tie.
 
-**First, choose starting points for another attempt.** [Ward clustering](src/libretto/selection.py) groups whole decompositions after the error filter. Libretto follows the tree from the root towards finer groups. It scores splits giving two through four eligible groups by their mean silhouette across included replicates, using the original matched distances. A silhouette measures separation from the nearest competing group on a scale from −1 to 1. Values near one indicate good separation. A group needs at least 10% of all survivors. The highest mean of at least 0.50 wins, with fewer groups preferred at a tie. If no split qualifies, Libretto uses the overall medoid.
+**First, choose starting points for another attempt.** [Ward clustering](src/libretto/selection.py) groups whole decompositions after the error filter. Libretto follows the tree from the root towards finer groups. By default it scores splits giving two through four eligible groups (`max_medoids=4`) by their mean silhouette across included replicates, using the original matched distances. A silhouette measures separation from the nearest competing group on a scale from −1 to 1. Values near one indicate good separation. A group needs at least 10% of all survivors. The highest mean of at least 0.50 wins, with fewer groups preferred at a tie. If no split qualifies, Libretto uses the overall medoid.
 
 Suppose 43 replicates survive. The tree peels off three distant singletons before splitting the remaining 40 into two groups of 20. Each singleton is below 10% of 43. Libretto skips those branches and continues to the two groups of 20. If their separation qualifies, both medoids are tried on **all 43 draws**, including the three outliers. See the [split rules](libretto-clean-room-specification.md#restart-medoids) for the case where neither child is large enough.
 
@@ -447,7 +450,9 @@ At rank one, or with only one retained fit, Libretto assigns silhouettes of one 
 
 Libretto matches the **full consensus** at every rank. Then it asks which resulting panel best predicts the mutations in one half of the channels from the counts in the other half. All surviving replicates contribute together, with no subdivision into blocks. The stability diagnostics above remain available without excluding any rank.
 
-**Build a panel.** Normalize each catalog column and match each consensus profile $p$ to a sparse mixture $Cw$ by minimizing
+**What changes between stages?** [Matching, prediction and refitting](src/libretto/_kl.py) share a solver for mixtures of catalog references. With several candidates, 30 expectation–maximization (EM) steps give starting weights for constrained Newton refinement. The solver sets starting weights below 0.01 to zero, but any allowed reference can re-enter. One candidate has weight one. The solver checks an objective gap of at most $10^{-8}$ nats per unit of target mass. This calculation is separate from both the Newton updates of Cornet’s embedding vectors and the least squares fit of $H$.
+
+**Build a panel.** Let $C$ denote the catalog in this section. Normalize each column and match each consensus profile $p$ to a sparse mixture $Cw$ by minimizing
 
 $$
 D_{\rm KL}(p\Vert Cw)+\lambda\,\#\{j:w_j>0\},
@@ -456,17 +461,19 @@ $$
 
 At the default matching penalty $\lambda=0.01$, adding one active reference has to save about 0.01 nats of KL per unit of target mass to justify its cost. The [solver](src/libretto/_kl.py) searches subsets with bounds on the achievable score. A reference can enter a mixture jointly with others even when adding it alone would help little.
 
-For SBS96, a [single cleanup pass](libretto-clean-room-specification.md#sparse-kl-matching-and-refitting) can remove weak, diffuse contributions and re-estimate the surviving mixture. Libretto takes the union of all remaining references across profiles. The prediction step uses the catalog columns themselves. Their weights in a particular profile do not constrain the next fit.
+For SBS96, a [single cleanup pass](libretto-clean-room-specification.md#sparse-kl-matching-and-refitting) removes weak, diffuse contributions and re-estimates the surviving mixture without a sparsity penalty. Cleanup defaults to on for 96 channels unless a different channel system is declared. If the remaining references cannot cover a profile, Libretto flags the unresolved match and leaves its column in `match.B` at zero. The union of positive references across profiles must be nonempty. The prediction step uses the catalog columns themselves. Their weights in a particular profile do not constrain the next fit.
 
 **Prepare the prediction task.** Order the aligned counts and catalog together for scoring. For the complete SBS96 label set, use substitution class first, then left and right neighbors in A, C, G, T order. For other named channels, sort integers numerically before strings in lexicographic order. Unnamed channels retain their positions. At a fixed panel and channel seed, the same named channels are held out even if the input rows move. Discovery draws still use the original row order, so the learned panels themselves can change.
 
-**Predict the other half.** Divide every catalog column by its sum over all channels, including columns already close to unit mass. For SBS96, randomly divide the 96 rows into two halves of 48. For each tumor estimate temporary nonnegative exposures on the first half only. Use the same reference profiles and those exposures to predict counts on the other half. For example, if a reference assigns 60% of its mass to the training channels, 60 training counts could imply 100 total mutations and 40 counts on the held-out channels. Normalizing each half separately would discard that information.
+**Predict the other half.** Divide every catalog column by its sum over all channels, including columns already close to unit mass. For SBS96, randomly divide the 96 rows into two halves of 48. For each tumor estimate temporary nonnegative exposures on the first half only. Use the same reference profiles and those exposures to predict counts on the other half. For example, if a reference assigns 60% of its mass to the training channels, 60 training counts could imply 100 total mutations and 40 counts on the held-out channels. Using training fractions alone would lose that scale.
 
-The [prediction code](src/libretto/_prediction.py) performs 300 multiplicative Poisson updates on the training half without the sparsity penalty. It scores the predicted half by Poisson deviance, twice the generalized KL divergence of observed counts from predictions. Then it swaps halves. Each channel contributes one held-out prediction per partition. Libretto averages the paired losses over 100 partitions shared by all ranks (`channel_seed=0`), giving one loss per tumor and rank.
+The [prediction code](src/libretto/_prediction.py) holds the panel fixed and sets $\lambda=0$. For a tumor with $t$ training counts, divide each reference $j$ by its training mass $s_j$ on those channels and fit the observed training fractions. If the fitted weight is $w_j$, the corresponding full exposure is $t w_j / s_j$. References with no training mass and specimens with no training counts receive zero exposure in that direction.
+
+Libretto scores the predicted half by Poisson deviance, twice the generalized KL divergence of observed counts from predictions. It floors predicted counts at $10^{-9}$ for scoring. This floor applies only to held-out predictions. A positive training count in a channel unsupported by the entire panel makes the fit infeasible. Then it swaps halves. Each channel contributes one held-out prediction per partition. Libretto averages the paired losses over 100 partitions shared by all ranks (`channel_seed=0`), giving one loss per tumor and rank.
 
 **Choose the minimum.** Sum the losses across tumors. The lowest total wins, with the smaller $K$ winning exact ties. There is no one-standard-error allowance. Two ranks yielding the same panel get exactly the same prediction score. Larger panels can predict worse when the extra profiles fit fluctuations in the training channels. Since discovery and matching used every channel, this tests prediction **conditional on a learned panel**. An independent validation cohort would answer a broader question.
 
-**Estimate named exposures.** [Refitting](src/libretto/catalog.py) returns to every original channel of each tumor, restricts the catalog to the winning panel and solves the sparse KL problem with $\lambda=0.001$ on the normalized tumor spectrum. The resulting fractions times observed burden give expected mutation counts. Neither the training-half exposures nor the de novo NNLS coefficients enter this calculation. No background cleanup runs during refitting.
+**Estimate named exposures.** [Refitting](src/libretto/catalog.py) returns to every original channel of each tumor, restricts the catalog to the winning panel and solves the sparse KL problem with a default penalty of $\lambda=0.001$ on the normalized tumor spectrum. Multiplying `refit.fractions` by each tumor’s observed burden gives `refit.E` in full catalog order, with zeros outside the panel. Neither the training-half exposures nor the de novo NNLS coefficients enter this calculation. No background cleanup runs during refitting.
 
 ## How to compare two discoveries
 
@@ -527,6 +534,7 @@ A rank-six fit of 120 tumors that takes 4,560 sweeps visits $(120+6)\times4{,}56
 | Factor the curvature matrix | $O(D^3)$ per factorization and $O(D^2)$ storage | Increasing `embedding_dimension` makes each solve more expensive. Damping may require another factorization. |
 | Compare $M_{\mathrm{pool}}$ retained profiles | $O(FM_{\mathrm{pool}}^2)$ distance work and $O(M_{\mathrm{pool}}^2)$ distance storage per population | More retained fits or higher rank means more profile pairs. |
 | Compare $R_K$ surviving decompositions | $R_K(R_K-1)/2$ pairs of fits | Each comparison solves a one-to-one assignment of $K$ columns. |
+| Score a distinct catalog panel | Up to $2 \times 100 \times N$ training fits per discovery pass | Each split uses both directions. Ranks with the same panel share the cached score. |
 
 These costs refer to different levels of the calculation. Increasing $K$ also increases $D$ under the default settings. Doubling $D$ roughly quadruples storage for a curvature matrix and increases the work of its factorization about eightfold. The running time of a complete analysis also depends on the number of steps accepted, how many fits reach the sweep cap, the number of candidate ranks, and how many profiles survive filtering.
 
@@ -581,11 +589,21 @@ run = li.discover(X, catalog=C, seed=17, max_rank=1, replicates=2)
 print(run.rank, run.match.panel)
 print(run.match.B)
 print(run.refit.E)
+print(run.selection.channel_deviance)
+
+# Repeat both stages separately, preserving the channel names.
+W = li.Matrix(run.W, rows=run.channels)
+matched = li.match(W, C)
+refitted = li.refit(X, C, panel=matched.panel)
 ```
 
 The single learned profile needs both `A` and `B`. Multiplying its two matching weights by each tumor's single de novo exposure would force the same proportions on every tumor. Refitting the counts recovers the individual spectra, with 30, 25 and 15 counts for `A`. This perfect reconstruction follows from the chosen identity catalog. It adds no evidence that the tumors contain two distinct processes.
 
-Use `matched = li.match(W, C)` and `li.refit(X, C, panel=matched.panel)` to run the stages separately, as in the [quick start](README.md#quick-start). Record the catalog version, channel definitions, opportunity corrections, matching penalties and panel rules. Libretto uses fixed penalties for sparse KL matching and refitting. Its workflow requires no simulation-based calibration.
+The same panel predicts held-out channels poorly. In each direction the only reference that could explain the held-out channel has no mass on the training channel. Its temporary exposure is therefore zero, even though its full-data refit is positive. Here the mean held-out deviance is about 1,823 per tumor despite perfect reconstruction on all channels.
+
+The array `run.W` alone has no labels. Supplying `run.channels` lets `li.match` check that the learned profiles and catalog use the same channel names in the same order.
+
+Record the catalog version, channel definitions, opportunity corrections, penalties and panel rules. Discovery uses `match_penalty` and `refit_penalty`. The standalone functions each take `penalty`. The workflow requires no simulation-based calibration.
 
 The [SBS88 example in Figure 2i–l of the Cornet preprint](https://www.biorxiv.org/content/10.64898/2026.09.14.751548v1.full.pdf#page=7) illustrates the value of evidence beyond cosine similarity. The authors found an SBS88-like profile in oral and oropharyngeal cancers. They examined the tumor with the greatest inferred activity and saw characteristic substitutions at the central T in ATA, ATT and TTT contexts. They also found single-T deletions in T runs, consistent with ID18. Those deletions came from a mutation class absent from the substitution matrix used to learn the profile.
 
@@ -613,7 +631,7 @@ Let `run` be the result of `li.discover(X, catalog=C)`. For a cohort result, exa
 | Does a weak profile recur? | `rank.supports`, `rank.silhouettes`, `rank.groups`, `rank.filter_evidence`, `rank.retained` | Pooled index `i` belongs to replicate `rank.retained[i // rank.rank]` and component `i % rank.rank`. Use silhouettes to assess agreement within the group. |
 | How many fits converged? | `rank.converged`, `rank.retained_converged`, `rank.replicates` | The counts cover one winner per replicate and the retained subset, respectively. Rank one records zero sweeps. Individual records show iterations, errors, convergence and warnings. Full `rank.fits` require `detail=True`. |
 | Did restarts change this fit? | `rank.restart_medoids` and `rank.replicates[i]` | Compare `start_objectives` and `restart_objectives`. A winning restart has a source ID in `restart_from`. Compare `screen_error` and `total_error` separately. |
-| How did a catalog affect rank? | `rank.panel`, `rank.channel_loss`, `run.selection.channel_deviance` | Each rank's per-tumor losses give the reported mean. Check how many ranks produced the same panel. |
+| How did a catalog affect rank? | `rank.panel`, `rank.channel_loss`, `run.selection.channel_deviance`, `run.diagnostics.methods.prediction` | Each rank's per-tumor losses give the reported mean. Check how many ranks produced the same panel. |
 | What contributed to a named exposure? | `run.match.raw_B`, `run.match.B`, `run.refit.fractions`, `run.refit.E` | Compare the profile mixtures before and after cleanup. Inspect the tumor's own sparsity and the allocation of its observed burden. |
 | Why did searches select different ranks? | `run.diagnostics.X_id`, `run.diagnostics.producer`, `run.seed`, `run.settings`, `run.selection` | Compare the inputs and environment, then retained fits, consensus profiles, panel membership and channel losses. |
 
@@ -627,17 +645,15 @@ libretto cohort --counts examples/counts.tsv --catalog examples/catalog.tsv \
 
 `li.load("analysis")` restores the complete cohort record. In Python, `li.save(result, "another-directory")` writes the same [bundle format](docs/files.md). Keep the original counts, catalog, settings and any supplied draws. The record `run.diagnostics.supplied` lists declarations for those draws. Reproducing them requires the actual values. The experiment identifier in `run.diagnostics.history.experiment_id` links the passes of one cohort.
 
-Use [`li.verify(X, discovery=run)`](src/libretto/verification.py) to check a single pass against its input, or `li.verify_cohort(X, discovery=result)` with the original matrix to check a whole cohort. When checking one pass of a two-pass cohort, specify `pass_name="initial"` or `pass_name="cleaned"`. A returned scope of `"full"` means the original matrix was checked. A scope of `"selected"` means the supplied counts identified only the cleaned population. A valid fingerprint establishes agreement with the recorded matrix. It cannot establish how the mutations were called.
+Use [`check = li.verify(X, discovery=run)`](src/libretto/verification.py) to check one discovery against its input. When checking one pass of a two-pass cohort, specify `pass_name="initial"` or `pass_name="cleaned"`. A value of `"full"` in `check.scope` means the original matrix was checked. A value of `"selected"` means the supplied counts identified only the cleaned population.
+
+To check the entire cohort, use `checks = li.verify_cohort(X, discovery=result)` with the original count matrix. Inspect `checks.initial` and, when present, `checks.cleaned` for each pass’s scope and warnings. Verification checks recorded decisions and the identities of the counts, profiles and de novo exposures. Recomputing named exposures also requires the original catalog. A valid fingerprint cannot establish how the mutations were called.
 
 For a publication, report how the cohort was defined, the mutation classes and callable territory, the distribution of observed burdens, preparation and scaling, ranks and replicates, convergence and retention, and the source of the exposures used downstream. Specify whether they were internal activities, contributions fitted to de novo signatures, or catalog refits. The distinction determines which quantity another group should try to reproduce.
 
 ## What the evidence establishes
 
-The [optimizer tests](tests/test_optimizer.py) check individual sweeps and stopping decisions. The [medoid tests](tests/test_medoid.py) and [prediction tests](tests/test_prediction.py) check alignment and rank choices. The [discovery tests](tests/test_discovery.py) cover preparation and screening across the workflow. Run the suite from the project root after installing the test dependencies.
-
-```sh
-python -m pytest -q -W error
-```
+The [optimizer tests](tests/test_optimizer.py) check individual sweeps and stopping decisions. The [medoid tests](tests/test_medoid.py) and [prediction tests](tests/test_prediction.py) check alignment and rank choices. The [discovery tests](tests/test_discovery.py) cover preparation and screening across the workflow. The [developer guide](docs/development.md) covers running the checks against a local checkout.
 
 The [numerical checks](docs/numerics.md) explain where a small arithmetic discrepancy might change an interpretation. In particular, the [exposure tests](tests/test_exposure_signs.py) check which components have positive support and the [verification tests](tests/test_verification.py) check that records and observations agree.
 

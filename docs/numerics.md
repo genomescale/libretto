@@ -1,6 +1,6 @@
 # Numerical checks and timing
 
-The [clean-room specification](../libretto-clean-room-specification.md) supplies the equations, worked inputs and expected decisions. All checks below run on synthetic data. The first run compiles numerical kernels with Numba. Subsequent processes can reuse its cache.
+The [clean-room specification](../libretto-clean-room-specification.md) supplies the equations, worked inputs and expected decisions. Use the [advanced guide](advanced.md) to interpret results and the [developer guide](development.md) to set up a test environment. All checks below run on synthetic data. The first run compiles numerical kernels with Numba. Subsequent processes can reuse its cache.
 
 ## Conformance checklist
 
@@ -61,6 +61,15 @@ Check the impact on bootstrap positivity, consensus profiles and matched panels.
 
 ## Sparse KL and cosine similarity
 
+Matching and refitting penalize each positive catalog weight by 0.01 and
+0.001 respectively by default. Training a channel prediction and recomputing
+a match after cleanup use the same [KL solver](../src/libretto/_kl.py)
+with zero penalty on the specified panel. For multiple references, 30 EM
+steps supply an initial point for constrained Newton optimization. Weights
+below 0.01 are dropped from the starting point and can re-enter. The solver
+rejects an objective gap above 10⁻⁸ nats per unit target mass. A small gap
+allows quite different weights when the profiles are similar.
+
 The [KL tests](../tests/test_kl.py) include a three-reference problem
 whose optimum follows from the penalty alone. Two disjoint references
 give an exact fit for a total cost of 0.02. The only feasible singleton
@@ -78,6 +87,25 @@ Reconstruction measures cosine similarity after dividing both spectra
 by the observed burden. This avoids overflow or underflow when squaring
 counts. A specimen with zero burden has no defined similarity.
 
+## Channel prediction
+
+The [prediction tests](../tests/test_prediction.py) include an analytical
+check on the conversion from training fractions to held-out counts.
+Suppose the first two reference profiles have training entries
+(0.255, 0.245) and (0.098, 0.102). Their training masses are 0.5 and 0.2.
+After conditioning on the training channels the profiles become (0.51, 0.49)
+and (0.49, 0.51). The observed counts (505, 495) have normalized shape
+(0.505, 0.495), an exact mixture with fractions 0.75 and 0.25.
+
+Divide each training contribution by its reference's training mass.
+The full-scale exposures are 750 / 0.5 = 1,500 and 250 / 0.2 = 1,250.
+If each reference puts its remaining mass on a different held-out channel,
+the predictions are 0.5 × 1,500 = 750 and 0.8 × 1,250 = 1,000.
+A third reference with zero training mass is ineligible for this direction.
+Zero training counts for a specimen give zero predictions. Positive training
+counts require support from the panel. The 10⁻⁹ floor applies only when
+scoring held-out counts.
+
 ## Reference checks
 
 | Specification | Check | Tests |
@@ -93,11 +121,11 @@ counts. A specimen with zero burden has no defined similarity.
 | §11 | Replicates 0 and 1 survive. The fixed-rank consensus has profile (9, 7)/16 and error 2.252203763794 after fresh projection. Both references enter the panel. | [Fixed-rank experiment](../tests/test_discovery.py) |
 | §11 | Rank two has lower channel deviance before screening. Both cleaned panels give zero loss, so rank one wins. | [Two-pass experiment](../tests/test_verification.py) |
 
-The Cornet optimizer uses binary64 arithmetic without fast-math reassociation. A row retains its own stopping decision. Work across replicates uses independent generators and collects results in index order. Final alignment minimizes the exact sum of the supplied binary64 costs with a secondary integer encoding of the column sequence. Seeded agreement across different numerical environments can still depend on distribution samplers, floating-point reductions and nonunique NNLS solutions.
+The Cornet optimizer uses binary64 arithmetic without fast-math reassociation. A row retains its own stopping decision. The separate KL solver permits reassociation and contraction in its compiled dot product. Work across replicates uses independent generators and collects results in index order. Final alignment minimizes the exact sum of the supplied binary64 costs with a secondary integer encoding of the column sequence. Seeded agreement across different numerical environments can still depend on distribution samplers, floating-point reductions and nonunique NNLS solutions.
 
 ## Synthetic SBS96 benchmark
 
-Run `python benchmarks/benchmark.py`. The default case generates 128 specimens of 1,000 counts each across 96 channels. It fixes rank 4 and runs eight replicates for 100 iterations each. This short run measures execution cost. A scientific discovery normally needs more iterations and multiple ranks. The four generating signatures serve as the catalog. Each run includes matching, channel prediction at the single candidate rank and sparse KL refitting.
+Run `python benchmarks/benchmark.py`. The default case generates 128 specimens of 1,000 counts each across 96 channels. It fixes rank 4 and runs eight replicates with four starts each and up to four medoid restarts per retained replicate. Each optimization runs 100 iterations. This short run measures execution cost. A scientific discovery normally needs more iterations and multiple ranks. The four generating signatures serve as the catalog. Each run includes matching, channel prediction at the single candidate rank and sparse KL refitting.
 
 The script starts with a private empty Numba cache, measures compilation using Numba events and times the complete first discovery after imports. Each warm measurement is the median of three discoveries. The script checks exact agreement across worker counts for the profiles, exposures, errors, support, silhouettes, retained replicates, restart medoids, groups, panel, channel losses, matches and named exposures. Peak RSS covers the whole process including imports and compilation.
 
