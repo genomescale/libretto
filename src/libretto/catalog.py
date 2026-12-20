@@ -38,8 +38,6 @@ def validate_catalog(x, catalog, cleanup):
     sbs = _is_sbs96(x, catalog)
     if min(burdens(catalog)) <= 0:
         raise ValueError("catalog columns must have positive mass")
-    if cleanup is None:
-        return sbs
     if not isinstance(cleanup, (bool, np.bool_)) or (cleanup and not sbs):
         raise ValueError("cleanup must be boolean and can only be enabled for SBS96")
     return bool(cleanup)
@@ -117,11 +115,11 @@ def _fit(x, catalog, penalty, *, matching, cleanup, panel=None):
 
 
 def match(W: Matrix | ArrayLike, catalog: Matrix | ArrayLike, *,
-          penalty: float = MATCH_PENALTY, cleanup: bool | None = None) -> Record:
+          penalty: float = MATCH_PENALTY, cleanup: bool = False) -> Record:
     """Match each de novo profile and union its positive references into a panel.
 
-    B and raw_B have catalog rows and de novo columns. SBS96 cleanup is on
-    by default for 96 channels unless a different channel system is declared.
+    B and raw_B have catalog rows and de novo columns. Set cleanup=True
+    to apply the optional SBS96 background filter.
     """
     return _fit(matrix(W), matrix(catalog), penalty, matching=True, cleanup=cleanup)
 
@@ -136,9 +134,12 @@ def refit(X: Matrix | ArrayLike, catalog: Matrix | ArrayLike, *,
     return _fit(matrix(X), matrix(catalog), penalty, matching=False, cleanup=False, panel=panel)
 
 
-def reconstruct(X: Matrix | ArrayLike, catalog: Matrix | ArrayLike, result: Record) -> Record:
+def reconstruct(X: Matrix | ArrayLike, catalog: Matrix | ArrayLike, result: Record, *,
+                specimen: str | int | None = None) -> Record:
     """Recover expected counts, signature probabilities and cosine from a refit.
 
+    Supply the original matrices even when selecting a single specimen by
+    identity. Only that specimen's probability matrix is then allocated.
     The leading axis is the specimen, followed by channel and (for
     probabilities) reference. At zero fitted mass use the specimen fractions.
     A specimen with no mutations has zero probabilities and undefined cosine.
@@ -150,17 +151,24 @@ def reconstruct(X: Matrix | ArrayLike, catalog: Matrix | ArrayLike, result: Reco
     if x.positions is not None and result.positions is not None and x.positions != result.positions:
         raise ValueError("conflicting specimen positions")
     _is_sbs96(x, catalog, result.channel_system)
+    subset = slice(None)
+    if specimen is not None:
+        name, = labels([specimen], 1, "specimen")
+        if name not in x.cols:
+            raise ValueError(f"unknown specimen {name!r}")
+        offset = x.cols.index(name)
+        subset = slice(offset, offset+1)
     profiles = normalized_profiles(catalog.values)
-    joint = result.E.T[:, None, :] * profiles
+    joint = result.E.T[subset, None, :] * profiles
     fitted = joint.sum(axis=2)
     np.divide(joint, fitted[:, :, None], out=joint, where=fitted[:, :, None] > 0)
     rows, channels = np.nonzero(fitted == 0)
-    joint[rows, channels] = result.fractions.T[rows]
+    joint[rows, channels] = result.fractions.T[subset][rows]
     # Both spectra have the same burden. Work in fractions for the cosine
     # so squaring very large or small counts cannot lose the entire vector.
-    scale = np.asarray(result.totals, dtype=float)[:, None]
+    scale = np.asarray(result.totals[subset], dtype=float)[:, None]
     scale[scale == 0.] = 1.
-    counts, predicted = x.values.T / scale, fitted / scale
+    counts, predicted = x.values.T[subset] / scale, fitted / scale
     norms = np.linalg.norm(counts, axis=1) * np.linalg.norm(predicted, axis=1)
     cosine = np.divide(np.sum(counts * predicted, axis=1), norms,
                        out=np.full(len(norms), np.nan), where=norms > 0)

@@ -14,7 +14,6 @@ from threadpoolctl import threadpool_limits
 from .data import Matrix, Record, burdens, fingerprint, matrix, validate_seed
 from . import provenance
 from .catalog import match, refit, validate_catalog
-from ._prediction import scorer
 from .optimizer import EPS, errors, prepare, project, run_fit, sampling_columns
 from .screening import _removals, _screen, survivor_offsets
 from .selection import restart_medoids, retain, select_rank, summarize_rank
@@ -293,8 +292,8 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, scre
     declarations = _supplied(supplied, s, upper, pass_name)
     with threadpool_limits(limits=1, user_api="blas"):
         ranks = _ranks(x, grid, s, controls, observed_burdens, trials, pass_name, detail, supplied)
-        logging.getLogger(__name__).info("Matching profiles and scoring held-out channels")
-        predict = scorer(x, catalog, s.channel_seed)
+        logging.getLogger(__name__).info("Matching profiles and refitting distinct candidate panels")
+        refits = {}
         matches = {}
         for row in ranks:
             rank = row["rank"]
@@ -303,17 +302,21 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, scre
             try:
                 matched = match(profiles, catalog, penalty=s.match_penalty,
                                 cleanup=s.match_cleanup)
-                row.update(panel=matched.panel, channel_loss=predict(matched.panel))
+                panel = matched.panel
+                if panel not in refits:
+                    refits[panel] = refit(x, catalog, panel=panel, penalty=s.refit_penalty)
+                row.update(panel=panel, refit_objectives=tuple(
+                    f.objective if f is not None else 0. for f in refits[panel].fits))
             except (ArithmeticError, ValueError) as e:
                 raise type(e)(f"{pass_name} rank {rank}: {e}") from e
             row["warnings"].extend(f"{pass_name} rank {rank}: {w}" for w in matched.warnings)
             matches[rank] = matched
-        decision = select_rank(ranks, x.shape[1])
+        decision = select_rank(ranks, observed_burdens, s.panel_penalty)
         k = decision["selected_rank"]
         chosen = ranks[k-s.min_rank]
         logging.getLogger(__name__).info("Selected rank %d for the %s pass", k, pass_name)
         matched = matches[k]
-        fitted = refit(x, catalog, panel=matched.panel, penalty=s.refit_penalty)
+        fitted = refits[matched.panel]
         warnings.extend(fitted.warnings)
     for result in ranks:
         if ("fits" in result) != detail or detail and len(result["fits"]) != s.replicates:
@@ -333,8 +336,8 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, scre
     rank_records = tuple(map(Record, ranks))
     evidence = [{key: val for key, val in rank.items() if key not in ("W", "H", "fits")}
                 for rank in rank_records]
-    diagnostics = Record(controls, operation="discover", completed=True, pass_name=pass_name,
-                         methods=methods("discover", grid),
+    diagnostics = Record(controls, operation="pass", completed=True, pass_name=pass_name,
+                         methods=methods("pass", grid),
                          rank=k, channels=x.rows, specimens=x.cols, components=range_tuple(k),
                          row_named=x.row_named, col_named=x.col_named, positions=positions,
                          channel_system=x.channel_system, burdens=observed_burdens, history=history,
@@ -343,7 +346,7 @@ def _pass(x, s, controls, pass_name, detail, supplied, history, catalog, *, scre
                          settings=s, ranks=evidence, selection=decision,
                          supplied=declarations, warnings=warnings,
                          match=matched.diagnostics, refit=fitted.diagnostics)
-    return Record(rank_records[k-s.min_rank], operation="discover", ranks=rank_records,
+    return Record(rank_records[k-s.min_rank], operation="pass", ranks=rank_records,
                   channels=x.rows, specimens=x.cols, seed=controls.seed, positions=positions,
                   pass_name=pass_name, selection=decision, warnings=warnings, diagnostics=diagnostics,
                   settings=s, match=matched, refit=fitted)
@@ -360,7 +363,7 @@ def _request(X, catalog, settings):
     if catalog is None:
         raise ValueError("discovery requires a catalog")
     catalog = matrix(catalog)
-    settings["match_cleanup"] = validate_catalog(x, catalog, settings.get("match_cleanup"))
+    validate_catalog(x, catalog, settings.get("match_cleanup", False))
     # The fitter floors every profile channel, including unobserved ones.
     # An all-zero catalog row would make forward KL infinite at every rank.
     missing = np.flatnonzero(~catalog.values.any(axis=1))
@@ -372,36 +375,39 @@ def _request(X, catalog, settings):
     return x, catalog, requested
 
 
-def discover(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike,
-             seed: int | None = None, workers: int = 1,
-             detail: bool = False, draws: Mapping = _NO_DRAWS, **settings) -> Record:
-    """Select by full-consensus channel minimum and refit the winning catalog panel."""
-    x, catalog, requested = _request(X, catalog, settings)
-    return _pass(x, requested, _controls(seed, workers, detail), "initial", detail, draws,
-                 _history(x), catalog)
+def analyze(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike, screen: bool = False,
+            seed: int | None = None, workers: int = 1, detail: bool = False,
+            draws: Mapping = _NO_DRAWS, **settings) -> Record:
+    """Learn profiles and estimate named exposures in one analysis.
 
-
-def discover_cohort(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike,
-                    seed: int | None = None, workers: int = 1,
-                    detail: bool = False, draws: Mapping = _NO_DRAWS, **settings) -> Record:
-    """Discover, screen once, and rediscover on the surviving population if possible."""
+    Each pass scores the distinct matched panels by their burden-weighted
+    sparse refits plus a charge per eligible name. The winning fits are
+    returned in final.match and final.refit. With screen=True, run the Gini
+    screen once and repeat the full analysis on survivors if needed.
+    """
+    if type(screen) is not bool:
+        raise ValueError("screen must be boolean")
     x, catalog, requested = _request(X, catalog, settings)
     controls = _controls(seed, workers, detail)
-    _draw_map(draws, "cohort draws", {"initial", "cleaned"})
+    _draw_map(draws, "analysis draws", {"initial", "cleaned"} if screen else {"initial"})
     if "cleaned" in draws:
         # The actual cleaned grid may shrink once the screen has run.
         _supplied(draws["cleaned"], requested, min(x.shape[1], requested.max_rank), "cleaned")
     history = _history(x)
     initial = _pass(x, requested, controls, "initial", detail, draws.get("initial", {}), history, catalog,
-                    screening=True)
+                    screening=screen)
     d = initial.diagnostics
-    screening = _screen(initial.H, d.components, d.burdens, d.specimens, d.positions,
+    screening, proposed, removed = None, (), ()
+    if screen:
+        trace = _screen(initial.H, d.components, d.burdens, d.specimens, d.positions,
                         d.X_id, d.H_id, controls.producer)
-    removed, outcome = _removals(screening.proposed, len(d.specimens))
-    history.update(removed=removed, has_cleaned=bool(removed), initial_rank=initial.rank,
-                   initial_components=initial.components)
-    history = Record(history)
-    initial = Record(initial, diagnostics=Record(d, history=history))
+        proposed = trace.proposed
+        removed, outcome = _removals(proposed, len(d.specimens))
+        screening = Record(trace, outcome=outcome, removed=removed)
+        history.update(removed=removed, has_cleaned=bool(removed), initial_rank=initial.rank,
+                       initial_components=initial.components)
+        history = Record(history)
+        initial = Record(initial, diagnostics=Record(d, history=history))
     cleaned = None
     if removed:
         keep = survivor_offsets(history)
@@ -417,11 +423,11 @@ def discover_cohort(X: Matrix | ArrayLike, *, catalog: Matrix | ArrayLike,
     elif "cleaned" in draws:
         raise ValueError("cleaned draws supplied but no cleaned discovery was scheduled")
     warnings = initial.warnings + (cleaned.warnings if cleaned else ())
-    diagnostics = Record(controls, operation="cohort", completed=True, history=history,
-                         methods=methods("cohort", initial.selection.tested_ranks),
+    diagnostics = Record(controls, operation="analyze", completed=True, history=history,
+                         methods=methods("analyze", initial.selection.tested_ranks, screened=screen),
                          settings=initial.settings, initial=initial.diagnostics,
-                         screen=Record(screening, outcome=outcome, removed=removed),
+                         screen=screening,
                          cleaned=cleaned.diagnostics if cleaned else None, warnings=warnings)
-    return Record(operation="cohort", initial=initial, cleaned=cleaned, final=cleaned or initial,
-                  proposed=screening.proposed, removed=removed, seed=controls.seed,
+    return Record(operation="analyze", initial=initial, cleaned=cleaned, final=cleaned or initial,
+                  proposed=proposed, removed=removed, seed=controls.seed,
                   warnings=warnings, diagnostics=diagnostics)

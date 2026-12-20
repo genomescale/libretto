@@ -7,7 +7,7 @@ checks. For analysis settings, start with [configuring discovery](advanced.md#co
 
 ## Set up a checkout
 
-Use Python 3.11 or newer and an activated virtual environment. From the
+Use Python 3.12 or newer and an activated virtual environment. From the
 repository root, install the local source in editable mode with the test
 extra. The [project metadata](../pyproject.toml) defines dependencies
 and the `libretto` command.
@@ -38,35 +38,24 @@ row below.
 | Resampling, starts, replicate scheduling and passes | [Discovery](../src/libretto/discovery.py), [preparation](../src/libretto/optimizer.py) | [Discovery](../tests/test_discovery.py), [worker ordering](../tests/test_scheduling.py) |
 | Cornet fitting and original-scale NNLS projection | [Optimizer](../src/libretto/optimizer.py), [numerics](../src/libretto/numerics.py) | [Sweeps and convergence](../tests/test_optimizer.py), [NNLS](../tests/test_libretto_numerics.py), [batch projection](../tests/test_batch_projection.py), [exposure signs](../tests/test_exposure_signs.py) |
 | Retention, medoids, alignment, consensus and rank choice | [Selection](../src/libretto/selection.py) | [Medoids](../tests/test_medoid.py), [assignment and rank selection](../tests/test_selection.py) |
-| Catalog matching, prediction and named refitting | [Catalog](../src/libretto/catalog.py), [KL solver](../src/libretto/_kl.py), [channel scorer](../src/libretto/_prediction.py) | [Exhaustive small fits](../tests/test_kl.py), [channel losses](../tests/test_prediction.py), [integrated catalog analysis](../tests/test_catalog.py) |
+| Matching and named refitting | [Catalog](../src/libretto/catalog.py), [KL solver](../src/libretto/_kl.py) | [Exhaustive small fits](../tests/test_kl.py), [penalized scores](../tests/test_penalized.py), [integrated analysis](../tests/test_catalog.py) |
 | Cohort exclusions, survivor identity and verification | [Screening](../src/libretto/screening.py), [verification](../src/libretto/verification.py) | [Decision boundaries](../tests/test_boundaries.py), [two-pass evidence](../tests/test_verification.py) |
 | Saved results and file integrity | [Storage](../src/libretto/storage.py), [bundle validation](../src/libretto/_bundle.py), [tables](../src/libretto/tables.py) | [Publication and reload](../tests/test_files.py), [bundle invariants](../tests/test_libretto_bundle.py) |
 | Command flags and reports | [CLI](../src/libretto/cli.py) | [Catalog commands](../tests/test_catalog_cli.py), [suite conventions](../tests/test_suite_cli.py) |
 
 ## Trace a change through rank selection
 
-For a concrete example, start at `discovery._pass`. It creates one
-prediction scorer for the population and matches each consensus. The
-scorer caches losses by panel. `selection.select_rank` totals specimen
-losses, resolves ties in ascending rank order and records the mean per
-specimen. The chosen panel then drives a separate refit.
-
-The catalog stages share `_kl.solve`. Matching and refitting can search
-subsets under a positive penalty. Channel prediction fits a fixed eligible
-panel at zero penalty. A change to the common solver can affect all three
-stages. A change to the training-channel normalization or held-out scaling
-can affect the selected rank even if every full-profile match is unchanged.
+`analyze` runs `_pass` on the original matrix and, if screening removes
+specimens, once on the survivors. `_pass` matches each rank's consensus
+once and caches refits by panel for that pass. `select_rank` combines
+the per-specimen objectives and panel cost. Verification reconstructs
+this decision and compares the winning objectives to the saved refit.
+Exercise shared panels, exact ties, zero and extreme burdens, fixed ranks
+and two-pass screening when changing this path.
 
 ```sh
-python -m pytest -q tests/test_kl.py tests/test_prediction.py tests/test_catalog.py
-python -m pytest -q tests/test_boundaries.py tests/test_verification.py tests/test_libretto_bundle.py
+python -m pytest -q tests/test_kl.py tests/test_penalized.py tests/test_catalog.py tests/test_verification.py
 ```
-
-Check individual losses and discrete decisions together. The
-[worked examples](../libretto-clean-room-specification.md#a-complete-fixed-rank-experiment)
-include a fixed rank and a two-pass cohort. In a one-channel training
-half, equally good training fits can give different held-out predictions.
-Keep such examples explicit about the initialization and expected decision.
 
 ## Preserve the evidence behind a result
 
@@ -87,7 +76,7 @@ Keep such examples explicit about the initialization and expected decision.
   [diagnostic files](files.md#diagnostic-files). A method identifier
   distinguishes algorithms even when distribution versions coincide.
 - **Serialization.** Round-trip with `save` and `load`, then run
-  `verify` or `verify_cohort` on the original observations. Recheck
+  `verify` or `verify_analysis` on the original observations. Recheck
   decisions near thresholds after reload. Exercise invalid evidence and
   interrupted publication. See the [result directory](files.md#result-directory).
 - **Interfaces.** Update the public exports, CLI arguments, example inputs,

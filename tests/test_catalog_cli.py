@@ -45,34 +45,32 @@ def test_match_and_refit_with_or_without_the_matched_panel(tmp_path, inputs):
     np.testing.assert_allclose(li.load(full).E, [[900, 0], [100, 1000]], atol=1e-5)
 
 
-@pytest.mark.parametrize("command", ["discover", "cohort"])
 @pytest.mark.parametrize("start_args,starts", [([], 4), (["--starts", "2"], 2)])
-def test_catalog_discovery_and_settings(tmp_path, inputs, command, start_args, starts):
+def test_catalog_discovery_and_settings(tmp_path, inputs, start_args, starts):
     catalog, _, counts = inputs
     config = tmp_path / "settings.json"
     config.write_text('{"max_rank":2,"replicates":2,"max_iter":4,"min_iter":2,'
-                      '"check_interval":1,"channel_seed":17,"match_cleanup":true}')
-    out = tmp_path / command
-    main([command, "--counts", counts, "--catalog", catalog, "--settings", str(config),
-          "--seed", "42", "--channel-seed", "63", *start_args, "--max-medoids", "0",
+                      '"check_interval":1,"panel_penalty":17,"match_cleanup":true}')
+    out = tmp_path / "analysis"
+    main(["analyze", "--counts", counts, "--catalog", catalog, "--settings", str(config),
+          "--seed", "42", "--panel-penalty", "63", *start_args, "--max-medoids", "0",
           "--embedding-dimension", "1",
           "--match-penalty", "0.02", "--refit-penalty", "0.002", "--no-match-cleanup",
           "--output-dir", str(out)])
     result = li.load(out)
-    run = result.final if command == "cohort" else result
-    assert run.selection.rule == "channel_minimum"
+    run = result.final
+    assert run.selection.rule == "fully_penalized"
     assert run.settings.starts == starts and run.settings.max_medoids == 0
     assert run.settings.embedding_dimension == run.ranks[1].embedding_dimension == 1
-    assert run.settings.channel_seed == 63 and run.settings.match_cleanup is False
-    assert run.selection.channel_partitions == 100
+    assert run.settings.panel_penalty == 63 and run.settings.match_cleanup is False
     assert run.settings.match_penalty == .02 and run.settings.refit_penalty == .002
     assert run.match.B.shape == (2, run.rank)
     assert run.refit.E.shape == (2, len(run.specimens))
     np.testing.assert_allclose(run.refit.E.sum(axis=0), run.diagnostics.burdens)
-    prefix = "initial_" if command == "cohort" else ""
-    losses = li.read_matrix(out / (prefix + "channel_loss.tsv"))
+    prefix = "initial_"
+    losses = li.read_matrix(out / (prefix + "refit_objectives.tsv"))
     assert losses.rows == (1, 2) and losses.cols == run.specimens and losses.positions == run.positions
-    np.testing.assert_array_equal(losses.values, [r.channel_loss for r in run.ranks])
+    np.testing.assert_array_equal(losses.values, [r.refit_objectives for r in run.ranks])
     for name, values in [("matches.tsv", run.match.B), ("raw_matches.tsv", run.match.raw_B),
                          ("named_exposures.tsv", run.refit.E), ("fractions.tsv", run.refit.fractions)]:
         table = li.read_matrix(out / (prefix + name))
@@ -84,29 +82,28 @@ def test_catalog_discovery_and_settings(tmp_path, inputs, command, start_args, s
         np.testing.assert_array_equal(table.values, values)
 
 
-@pytest.mark.parametrize("command", ["discover", "cohort"])
-def test_discovery_requires_a_catalog(tmp_path, inputs, command, capsys):
+def test_discovery_requires_a_catalog(tmp_path, inputs, capsys):
     _, _, counts = inputs
     out = tmp_path / "missing"
     with pytest.raises(SystemExit) as exc:
-        main([command, "--counts", counts, "--output-dir", str(out)])
+        main(["analyze", "--counts", counts, "--output-dir", str(out)])
     assert exc.value.code == 2 and "required: --catalog" in capsys.readouterr().err
     assert not out.exists()
 
 
 @pytest.mark.parametrize("option", ["selection", "selection-alpha", "gap-distance", "consensus",
-                                    "filter", "filter-alpha", "tail-percentile"])
+                                    "filter", "filter-alpha", "tail-percentile", "channel-seed"])
 def test_removed_cli_options_are_rejected(tmp_path, inputs, option, capsys):
     catalog, _, counts = inputs
     out = tmp_path / "retired"
     with pytest.raises(SystemExit) as exc:
-        main(["discover", "--counts", counts, "--catalog", catalog, "--output-dir", str(out),
+        main(["analyze", "--counts", counts, "--catalog", catalog, "--output-dir", str(out),
               f"--{option}", "unused"])
     assert exc.value.code == 2 and f"unrecognized arguments: --{option}" in capsys.readouterr().err
     assert not out.exists()
 
 
-@pytest.mark.parametrize("command", ["fit", "discover", "cohort"])
+@pytest.mark.parametrize("command", ["fit", "analyze"])
 def test_cli_rejects_initializer_flag_and_setting(tmp_path, inputs, command, capsys):
     catalog, _, counts = inputs
     out = tmp_path / command

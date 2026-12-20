@@ -10,8 +10,8 @@ Run the Python blocks in order from that directory.
 
 | Task | Python call | CLI command |
 | --- | --- | --- |
-| Learn profiles and refit all specimens in one pass | `li.discover(X, catalog=C)` | `discover` |
-| Include a screen and possible second pass | `li.discover_cohort(X, catalog=C)` | `cohort` |
+| Learn profiles, match them and estimate named exposures | `li.analyze(X, catalog=C)` | `analyze` |
+| Include a screen and possible second pass | `li.analyze(X, catalog=C, screen=True)` | `analyze --screen` |
 | Propose exclusions using original-scale de novo exposures | `li.screen(X, H)` | `screen` |
 | Match existing profiles to references | `li.match(W, C)` | `match` |
 | Estimate exposures using a chosen set of names | `li.refit(X, C, panel=names)` | `refit` with a saved `--match` directory |
@@ -41,8 +41,8 @@ catalog = li.read_matrix("examples/catalog.tsv")
 settings = json.loads(Path("examples/short.json").read_text())
 settings["max_rank"] = 2
 
-cohort = li.discover_cohort(counts, catalog=catalog, seed=17,
-                            workers=2, detail=True, **settings)
+cohort = li.analyze(counts, catalog=catalog, seed=17, screen=True,
+                    workers=2, detail=True, **settings)
 result = cohort.final
 print(result.pass_name, result.rank, result.panel)
 print(result.specimens, result.positions)
@@ -51,9 +51,9 @@ print(cohort.warnings)
 ```
 
 Expect the initial pass, rank 1, panel `('A', 'B')` and no screen
-proposals. For a single pass without screening, call `li.discover` with
-the same arguments. It returns the discovery result directly, so use
-`result.rank` and `result.refit` on that object.
+proposals. Omit `screen=True` for a single pass. In both cases,
+`cohort.final` is the selected result. It contains `.W`, `.H`, `.match`
+and `.refit`. Without screening, `cohort.diagnostics.screen` is `None`.
 
 ### Keep matrix identities intact
 
@@ -83,7 +83,7 @@ for discovery. Preserve the labels even if they look numeric. See
 ## Configure discovery
 
 Start with `libretto defaults` or `li.defaults()`. Pass just the settings
-you want to change to `discover` or `discover_cohort`. The CLI accepts
+you want to change to `analyze`. The CLI accepts
 a JSON object through `--settings` and applies explicit flags last. Use
 underscores in JSON and Python and hyphens in CLI flags.
 
@@ -117,8 +117,8 @@ replaces the original fit only if it improves the objective. Libretto
 aligns profiles across the retained fits, averages them and projects the
 original counts onto the consensus by nonnegative least squares (NNLS).
 
-A fixed rank still goes through consensus, matching, channel prediction
-and refitting. To study a single fit without these stages, use
+A fixed rank still goes through consensus, matching and refitting.
+To study a single fit without these stages, use
 [`fit`](#fit-one-prepared-matrix).
 
 ### Sampling, scaling and convergence
@@ -146,10 +146,8 @@ the effect on internal activities and the original-scale projection.
 ### Run controls
 
 - `seed` sets discovery draws. If omitted, Libretto generates and records
-  an unsigned 64-bit seed. `channel_seed` independently fixes the channel
-  partitions and defaults to zero. To assess discovery variability, change
-  `seed` and hold `channel_seed` fixed. To assess sensitivity to the splits,
-  change only `channel_seed`.
+  an unsigned 64-bit seed. Change this seed to assess discovery variability.
+- `screen` defaults to false. Enable it to test for influential specimens.
 - `workers` defaults to one. Multiple workers can fit replicates concurrently.
   Matching and scoring follow the replicate work. See [performance](performance.md)
   before increasing worker counts.
@@ -167,9 +165,9 @@ These three counts can all differ.
 
 | Decision | Objective or selection rule | Relevant settings |
 | --- | --- | --- |
-| Match each learned profile | Minimize forward Kullback–Leibler (KL) divergence plus a charge for each positive reference weight. | `match_penalty=0.01`, `match_cleanup=None` |
-| Choose K | Fit temporary exposures on half the channels and minimize prediction loss on the other half. | `channel_seed=0`, 100 bidirectional partitions |
-| Refit each specimen | Minimize forward KL plus a charge for each positive weight on the winning panel. | `refit_penalty=0.001` |
+| Match each learned profile | Minimize forward Kullback–Leibler (KL) divergence plus a charge per positive reference weight. | `match_penalty=0.01`, `match_cleanup=False` |
+| Refit each specimen for each distinct panel | Minimize forward KL plus a charge per active reference in that specimen. | `refit_penalty=0.001` |
+| Choose K | Minimize the burden-weighted mean refit objective plus a charge per eligible reference. | `panel_penalty=0.003` |
 
 **The numerical solver is shared.** For a mixture of multiple references,
 30 expectation–maximization (EM) updates initialize the weights. Libretto
@@ -181,37 +179,30 @@ meet the objective gap bound of 10⁻⁸ nats per unit target mass. The
 details the subset search. This bound measures numerical accuracy. It
 cannot tell you which biological process generated a mutation.
 
-**Prediction uses zero penalty.** For a fixed panel, Libretto normalizes
-each reference over its training channels and estimates the fraction of
-the specimen's training counts assigned to it. Suppose a reference has
-60% of its probability on the training half and receives 30 training
-counts. Its estimated contribution across all channels is 30 / 0.6 = 50,
-so it predicts 20 counts on the other half. A reference with no training
-mass contributes zero in that direction. A specimen with zero training
-counts gets zero predicted counts before the scoring floor.
+**Why two charges affect K.** A reference active in one low-burden
+specimen adds little to the weighted refit loss. Making that reference
+eligible still costs 0.003 for the cohort, even if every refit assigns
+it zero. If K = 2 and K = 3 have mean losses of 0.012 and 0.010 and offer
+four and five names, their total scores are 0.024 and 0.025. K = 2 wins.
+The matching penalty influences which references enter a panel. It does
+not appear again in the score.
 
-Each partition contributes both directions. Held-out Poisson deviance
-uses a floor of 10⁻⁹ expected counts. Libretto averages the paired losses
-over partitions, then selects the lowest total across specimens. Exact
-ties favor the lower K. Identical panels share scores within a pass.
-The score is conditional on a panel learned from all channels. Testing
-generalization to new specimens requires separate data.
-
-For the complete set of SBS96 labels, partitions follow a canonical
-channel order. Other named channels sort by integer labels followed by
-string labels. Unnamed channels stay positional. This reordering applies
-to prediction only. See the [channel minimum](../libretto-clean-room-specification.md#channel-minimum)
-for odd numbers of channels and training support.
+Libretto matches once at each K. Ranks with the same eligible names
+share a refit and tie exactly. Ties favor the lowest K. Libretto returns
+the winning match and refit directly. A cleaned pass repeats the search
+on its own specimens. All scores use the observed channels and specimens,
+so estimating generalization requires independent data.
+See the [scoring formula](../libretto-clean-room-specification.md#fully-penalized-score).
 
 **Matching cleanup and cohort screening are different.** Matching cleanup
 can remove weak, diffuse reference contributions from a profile and
-re-estimate the remaining mixture once without a penalty. It runs
-automatically on 96 channels unless another system is declared. If the
+re-estimate the remaining mixture once without a penalty. This optional
+SBS96 filter defaults to off. If the
 remaining references cannot explain the profile, its column in `matched.B`
 is zero and Libretto warns that the profile is unresolved. Matching fails
-if no reference survives across all profiles. Disable cleanup
-with `--no-match-cleanup` during discovery or `--no-cleanup` during
-standalone matching. It never cleans a specimen refit. Cohort screening
+if no reference survives across all profiles. Enable cleanup with
+`--match-cleanup` during analysis or `--cleanup` during standalone
+matching. It never cleans a specimen refit. Cohort screening
 instead decides which specimens enter a second discovery pass.
 
 ## Inspect a run
@@ -227,25 +218,24 @@ stages used by that operation appear.
 | `fit` | `cornet` learns profiles and activities jointly, allowing signatures to co-occur. Discovery uses it above rank one. |
 | `projection` | The NNLS solver estimates de novo exposures on the original count scale. The description records how it handles [near-zero estimates](support.md). |
 | `match`, `refit` | `sparse_kl` charges for each active reference. Matching explains a learned profile. Refitting explains an observed specimen. |
-| `prediction` | `em_newton` estimates temporary exposures using only the training channels and no sparsity penalty. |
-| `selection` | `channel_minimum` chooses the rank with the smallest total prediction loss. |
+| `selection` | `fully_penalized` selects the smallest score across candidate panels, breaking ties by lower rank. |
 | `screen` | `gini` tests whether a few specimens account for a disproportionate share of a component. |
 
-Compare the tested ranks and inspect the recorded prediction method.
+Compare the tested ranks and inspect the recorded selection method.
 
 ```python
-for candidate, loss in zip(result.ranks, result.selection.channel_deviance, strict=True):
+for candidate, loss in zip(result.ranks, result.selection.scores, strict=True):
     print(candidate.rank, candidate.panel, round(loss, 3),
           candidate.retained_converged, len(candidate.retained))
 print(result.selection.boundary, result.selection.specimen_limit)
-print(result.diagnostics.methods.prediction)
+print(result.diagnostics.methods.selection)
 ```
 
-For the bundled example the scores tie at about 51.16 and the prediction
-method is `em_newton`. Use `result.ranks` in order of the tested ranks.
-The first entry may have a rank above one. The channel scorer in the
-[earlier 0.4.17 build](files.md#result-directory) used a different method.
-Check the recorded method before interpreting a difference between runs.
+For the bundled example both scores are about 0.008. The mean refit
+objective is about 0.002 and the two eligible names cost 0.006.
+`result.selection.refit_loss`, `panel_cost` and `scores` follow the order
+of `result.ranks`. Inspect `candidate.refit_objectives` for specimen-level
+values. The first tested rank may be above one.
 
 1. **Check convergence.** An iteration cap leaves a fit eligible. Inspect
    the selected rank's retained winners and the warnings for that pass.
@@ -278,7 +268,7 @@ The screen divides each de novo contribution by the specimen's observed
 burden. For a component whose initial Gini exceeds 0.65, it tests removing
 the highest relative contributor. Each accepted step must reduce the
 Gini by more than 0.05. The per-component limit is `round(0.2 * N)` for
-N specimens. The cohort function combines proposals across components
+N specimens. The analysis combines proposals across components
 and removes them only if at least two specimens would survive.
 
 ```python
@@ -296,22 +286,21 @@ libretto screen --counts examples/counts.tsv \
     --exposures discovery/initial_exposures.tsv --output-dir screen-review
 ```
 
-A cohort runs the screen once. When removals are accepted, `cohort.cleaned`
+With `screen=True`, the screen runs once. When removals are accepted, `cohort.cleaned`
 contains a fresh discovery on the survivors. Its specimen labels and
 original positions identify the remaining columns. Use `cohort.initial`
 for estimates on the original population. If the second pass fails,
-the cohort command reports an error.
+analysis fails.
 
 ## Match and refit in Python
 
-Apply a matched panel to the three original specimens. The profile
-matrix has channel labels matching the catalog. The output keeps a row
-for every reference, including those with zero weight.
+The analysis already has the winning match and refit. To inspect them
+for the original specimens, use the initial pass. Standalone `li.match`
+and `li.refit` accept external profiles and new specimens respectively.
 
 ```python
-profiles = li.Matrix(cohort.initial.W, rows=counts.rows)
-matched = li.match(profiles, catalog)
-refit = li.refit(counts, catalog, panel=matched.panel)
+matched = cohort.initial.match
+refit = cohort.initial.refit
 prediction = li.reconstruct(counts, catalog, refit)
 print(matched.panel, matched.B)
 print(refit.E.round(1), refit.fractions.round(3))
@@ -327,19 +316,22 @@ print(prediction.fitted, prediction.cosine)
   case. Every occupied channel needs support. A zero-burden specimen
   receives zero exposures and a warning.
 - The standalone functions take a positive `penalty=` argument
-  (`--penalty` on the CLI). The defaults equal the corresponding discovery
-  penalties. The unpenalized training fit for K is internal.
+  (`--penalty` on the CLI). The defaults match those used in `analyze`,
+  which returns the same penalized refit it used to score the winning K.
 - `prediction.fitted` is specimen × channel. `prediction.probabilities`
   has an additional reference axis. At zero predicted channel mass it uses
   the specimen's fitted fractions. Cosine similarity is undefined for a
   zero-burden specimen.
 
+To reconstruct one specimen, pass `specimen=counts.cols[0]` to
+`li.reconstruct` with the complete original matrices. This keeps a leading
+axis of length one and limits the probability array to that specimen.
 ## Save, reload and verify
 
 ```python
 path = li.save(cohort, "python-discovery")
 restored = li.load(path)
-checks = li.verify_cohort(counts, discovery=restored)
+checks = li.verify_analysis(counts, analysis=restored)
 print(checks.initial.scope, checks.initial.checked)
 print(restored.final.diagnostics.producer)
 ```
@@ -349,20 +341,19 @@ decisions, including matrix identities, ranks and screen evidence.
 The example returns full coverage and checks X, W and H. Independently
 reproducing named exposures also requires the original catalog.
 
-For a single-pass result from `li.discover`, use
-`li.verify(counts, discovery=result)`.
+To check one result, use `li.verify(counts, analysis=result)`.
 For a two-pass cohort select `pass_name="initial"` or
 `pass_name="cleaned"` when calling `verify`. Alternatively supply
 `W`, optionally `H`, and `diagnostics=li.load_diagnostics(path_to_json)`.
 An explicitly identified survivor subset can verify a cleaned population
 with selected scope. See the [file reference](files.md#loading-and-checking-results).
 
-Retain counts, catalog, settings, both seeds, supplied draws and software
+Retain counts, catalog, settings, the seed, supplied draws and software
 versions. Different processors or numerical libraries can give different
 solutions from the same seed. The experiment ID binds passes within a run. Independent runs
 have different IDs even with the same seed. The package version alone
 cannot distinguish local edits. For this checkout inspect
-`result.diagnostics.methods.prediction` and retain the source revision
+`result.diagnostics.methods.selection` and retain the source revision
 and any local changes. Use the producing code for results that report a
 different method convention.
 
@@ -400,8 +391,8 @@ mapping. An empty mapping is valid. An explicit `None` is invalid.
 | Operation | Structure of `draws` |
 | --- | --- |
 | `fit` | Any of `P`, `U`, `V` for initialization. |
-| `discover` | `{"fits": {(rank, replicate): draw_dict}}` with integer keys in the tested range. Replicate indices start at zero. |
-| `discover_cohort` | Separate `"initial"` and `"cleaned"` entries containing discovery mappings. Supply cleaned draws only when that pass will occur. |
+| `analyze` | `{"initial": {"fits": {(rank, replicate): draw_dict}}}` with integer keys in the tested range. Replicate indices start at zero. |
+| `analyze` with screening | Add a `"cleaned"` mapping of the same form only if a second pass will run. |
 
 Above rank one, supplied initialization arrays affect the first start.
 Use shape channels × rank for P, rank × embedding dimension for U and

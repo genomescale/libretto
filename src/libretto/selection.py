@@ -9,7 +9,6 @@ from scipy.spatial.distance import squareform
 
 from .data import numeric_array
 from .optimizer import project
-from .settings import CHANNEL_PARTITIONS
 
 
 def assignment(cost):
@@ -268,18 +267,26 @@ def summarize_rank(X, rank, fits, screened):
     return result
 
 
-def select_rank(ranks, n_samples):
-    """Minimize total held-out loss. The first minimum wins on the ascending grid."""
+def select_rank(ranks, burdens, panel_penalty):
+    """Charge for each eligible reference once, including names unused by every specimen."""
+    n_samples = len(burdens)
     grid = [r["rank"] for r in ranks]
-    losses = np.stack([r["channel_loss"] for r in ranks])
-    if losses.shape != (len(grid), n_samples):
-        raise ValueError("invalid held-out channel losses")
-    totals = losses.sum(axis=1)
-    if not np.isfinite(totals).all():
-        raise ValueError("invalid held-out channel losses")
-    selected = grid[int(totals.argmin())]
-    decision = dict(tested_ranks=grid, rule="channel_minimum", channel_partitions=CHANNEL_PARTITIONS,
-                    channel_deviance=tuple(totals / n_samples), selected_rank=selected,
+    # Scale before averaging so even finite burdens near the binary64 limit are safe.
+    scale = max(burdens)
+    weights = [float(n / scale) for n in burdens]
+    total = math.fsum(weights)
+    means, charges, scores = [], [], []
+    for row in ranks:
+        loss = math.sumprod(weights, row["refit_objectives"]) / total
+        charge = panel_penalty * len(row["panel"])
+        if not math.isfinite(loss + charge):
+            raise ArithmeticError("nonfinite penalized panel score")
+        means.append(loss)
+        charges.append(charge)
+        scores.append(loss + charge)
+    selected = grid[scores.index(min(scores))]
+    decision = dict(tested_ranks=grid, rule="fully_penalized", refit_loss=tuple(means),
+                    panel_cost=tuple(charges), scores=tuple(scores), selected_rank=selected,
                     boundary=None, specimen_limit=None, warnings=[])
     lower, upper = grid[0], grid[-1]
     if lower == upper:

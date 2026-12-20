@@ -17,7 +17,7 @@ Its default SBS96 problem has 128 specimens, 1,000 mutations per specimen,
 a fixed rank of four, eight replicates and 100 sweeps. Seeds are 73 for
 data generation and 903 for discovery. The generating signatures form the
 catalog. Even at a fixed rank the benchmark includes consensus, matching,
-channel prediction and sparse KL refitting.
+sparse KL refitting and penalized rank selection.
 
 ## Estimating work
 
@@ -32,20 +32,13 @@ original stream.
 The [historical support timings](support.md#measurements-on-17-december-2026)
 and early optimization timings below predate integrated catalog analysis
 and used one start without medoid restarts. To use that start budget in
-the current workflow, pass `starts=1, max_medoids=0` to `discover`.
+the current workflow, pass `starts=1, max_medoids=0` to `analyze`.
 
-Discovery scores one matched full consensus per rank. Distinct
-ranks with the same panel share the same prediction scores within the
-pass. The cache belongs to that population, catalog and channel seed.
-Changing the pass creates a fresh scorer. Each distinct panel requires
-100 two-way predictions, up to 200 training fits per specimen. Libretto draws
-the permutations once, processes one direction at a time and shares the
-training basis across specimens.
-Each positive training target uses the same zero-penalty KL solver as a
-fixed-panel fit. For multiple references, 30 EM updates seed a constrained
-Newton solve. Its stopping criterion bounds the remaining objective gap.
-The final named exposures require a separate sparse KL refit.
-
+Libretto matches each consensus once. For D distinct panels and N
+specimens a pass requires at most D × N sparse refits. Each sparse search
+can visit several subsets, so the catalog, panel sizes and specimen
+spectra affect runtime. The pass reuses fits for identical panels and
+publishes the winning refit directly. A cleaned pass has its own cache.
 ## Reuse within a fit
 
 Each initial or cleaned population prepares its bootstrap probabilities
@@ -82,7 +75,7 @@ waits for running tasks.
 
 The coordinator can summarize one rank while workers fit the next.
 After the pool shuts down, the calling thread matches all consensus profiles,
-scores the panels, selects the rank and refits the specimens. The
+refits each distinct panel and selects the lowest penalized score. The
 `workers` setting controls concurrency for replicate fits and restarts
 only. Libretto limits BLAS to one thread during discovery.
 
@@ -96,7 +89,7 @@ dependencies of the compiled functions. It cannot detect every indirect
 dependency. Use a fresh cache when comparing compilers or environments.
 
 The [profiler](../benchmarks/profile_discovery.py) times optimization,
-projection, matching, panel prediction and refitting. Calls can overlap
+projection, matching, refitting and scoring. Calls can overlap
 or include other timed calls, so their durations need not sum to elapsed time.
 
 Earlier measurements reported 26 Numba allocation events for 100 sweeps

@@ -62,8 +62,8 @@ Check the impact on bootstrap positivity, consensus profiles and matched panels.
 ## Sparse KL and cosine similarity
 
 Matching and refitting penalize each positive catalog weight by 0.01 and
-0.001 respectively by default. Training a channel prediction and recomputing
-a match after cleanup use the same [KL solver](../src/libretto/_kl.py)
+0.001 respectively by default. Recomputing a match after optional
+cleanup uses the same [KL solver](../src/libretto/_kl.py)
 with zero penalty on the specified panel. For multiple references, 30 EM
 steps supply an initial point for constrained Newton optimization. Weights
 below 0.01 are dropped from the starting point and can re-enter. The solver
@@ -87,25 +87,15 @@ Reconstruction measures cosine similarity after dividing both spectra
 by the observed burden. This avoids overflow or underflow when squaring
 counts. A specimen with zero burden has no defined similarity.
 
-## Channel prediction
+## Fully penalized rank selection
 
-The [prediction tests](../tests/test_prediction.py) include an analytical
-check on the conversion from training fractions to held-out counts.
-Suppose the first two reference profiles have training entries
-(0.255, 0.245) and (0.098, 0.102). Their training masses are 0.5 and 0.2.
-After conditioning on the training channels the profiles become (0.51, 0.49)
-and (0.49, 0.51). The observed counts (505, 495) have normalized shape
-(0.505, 0.495), an exact mixture with fractions 0.75 and 0.25.
-
-Divide each training contribution by its reference's training mass.
-The full-scale exposures are 750 / 0.5 = 1,500 and 250 / 0.2 = 1,250.
-If each reference puts its remaining mass on a different held-out channel,
-the predictions are 0.5 × 1,500 = 750 and 0.8 × 1,250 = 1,000.
-A third reference with zero training mass is ineligible for this direction.
-Zero training counts for a specimen give zero predictions. Positive training
-counts require support from the panel. The 10⁻⁹ floor applies only when
-scoring held-out counts.
-
+The [penalized selection tests](../tests/test_penalized.py) check a
+90-count and a 10-count specimen with sparse objectives 0.011 and 0.001.
+The weighted mean is 0.010. A panel of one costs 0.003, giving 0.013.
+A three-name panel that fits both specimens at 0.001 scores 0.010 and
+wins. Raising the charge to 0.005 reverses the decision. Zero-burden
+specimens carry zero weight. Scaling weights by the maximum burden
+before averaging avoids overflow in their sum.
 ## Reference checks
 
 | Specification | Check | Tests |
@@ -114,19 +104,19 @@ scoring held-out counts.
 | §2 | Random starts draw independent Dirichlet profiles. Random and supplied profiles undergo the same normalization and flooring. | `test_seeded_profile_and_embedding_draws`, `test_supplied_profiles_are_normalized_and_floored` |
 | §§3–4, §8 | The allocation conserves totals in both directions. The moving-embedding sweep accepts 5, 4, 3 and 3 updates, ending at objective −20.579130232958 with the last row unconverged. | `test_allocation_identities_and_profile_recovery`, `test_moving_embeddings_one_sweep`, `test_direction_damping_fallback_and_tiny_proposal`, `test_convergence_boundary` |
 | §5, §9, §10 | NNLS distinguishes zero from the positive contribution at a perturbation of 2⁻⁴¹. The cancellation example retains its positive error near 1.68 × 10⁻²⁹. | `test_exact_zero_and_tiny_nnls_support`, `test_kl_cancellation_and_zeros` |
-| §§5–7 | The one-sided MAD cutoff includes equality. Ties in assignment use the earliest optimal columns. The minimum channel loss wins regardless of the silhouettes. | [Selection tests](../tests/test_selection.py) |
+| §§5–7 | The MAD cutoff includes equality. Alignment ties use the earliest optimal columns. The minimum penalized score wins regardless of silhouettes. | [Selection tests](../tests/test_selection.py) |
 | §§5–6 | Hungarian distances compare whole fits. Ward skips tiny branches during restart selection. Final alignment uses the new overall medoid and preserves first-replicate order. | [Medoid tests](../tests/test_medoid.py) |
-| §7 | Channel losses agree with direct paired prediction, and rank ties retain the lower rank. | [Prediction tests](../tests/test_prediction.py) |
+| §7 | Matching runs once per rank, identical panels share one refit and rank ties retain the lower rank. | [Selection tests](../tests/test_penalized.py) |
 | §§7–8 | Sparse KL search, cleanup, panel restrictions and saved catalog tables. | [KL tests](../tests/test_kl.py) and [CLI tests](../tests/test_catalog_cli.py) |
 | §11 | Replicates 0 and 1 survive. The fixed-rank consensus has profile (9, 7)/16 and error 2.252203763794 after fresh projection. Both references enter the panel. | [Fixed-rank experiment](../tests/test_discovery.py) |
-| §11 | Rank two has lower channel deviance before screening. Both cleaned panels give zero loss, so rank one wins. | [Two-pass experiment](../tests/test_verification.py) |
+| §11 | Rank two wins initially. The cleaned panels tie at 0.004, so rank one wins. | [Two-pass experiment](../tests/test_verification.py) |
 
 The Cornet optimizer uses binary64 arithmetic without fast-math reassociation. A row retains its own stopping decision. The separate KL solver permits reassociation and contraction in its compiled dot product. Work across replicates uses independent generators and collects results in index order. Final alignment minimizes the exact sum of the supplied binary64 costs with a secondary integer encoding of the column sequence. Seeded agreement across different numerical environments can still depend on distribution samplers, floating-point reductions and nonunique NNLS solutions.
 
 ## Synthetic SBS96 benchmark
 
-Run `python benchmarks/benchmark.py`. The default case generates 128 specimens of 1,000 counts each across 96 channels. It fixes rank 4 and runs eight replicates with four starts each and up to four medoid restarts per retained replicate. Each optimization runs 100 iterations. This short run measures execution cost. A scientific discovery normally needs more iterations and multiple ranks. The four generating signatures serve as the catalog. Each run includes matching, channel prediction at the single candidate rank and sparse KL refitting.
+Run `python benchmarks/benchmark.py`. The default case generates 128 specimens of 1,000 counts each across 96 channels. It fixes rank 4 and runs eight replicates with four starts each and up to four medoid restarts per retained replicate. Each optimization runs 100 iterations. This short run measures execution cost. A scientific discovery normally needs more iterations and multiple ranks. The four generating signatures serve as the catalog. Each run includes matching, sparse KL refitting and penalized scoring at the single candidate rank.
 
-The script starts with a private empty Numba cache, measures compilation using Numba events and times the complete first discovery after imports. Each warm measurement is the median of three discoveries. The script checks exact agreement across worker counts for the profiles, exposures, errors, support, silhouettes, retained replicates, restart medoids, groups, panel, channel losses, matches and named exposures. Peak RSS covers the whole process including imports and compilation.
+The script starts with a private empty Numba cache, measures compilation using Numba events and times the complete first discovery after imports. Each warm measurement is the median of three discoveries. The script checks exact agreement across worker counts for the profiles, exposures, errors, support, silhouettes, retained replicates, restart medoids, groups, panel, penalized scores, matches and named exposures. Peak RSS covers the whole process including imports and compilation.
 
 See the [discovery timings and memory measurements](performance.md). They depend on hardware, library builds, dimensions and concurrent load. The script reports its settings and environment in JSON so runs can be compared.

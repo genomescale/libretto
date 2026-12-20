@@ -3,9 +3,9 @@
 Libretto learns recurring mutation patterns from a group of tumors.
 It compares these patterns with a catalog of named mutational signatures
 and estimates how many mutations each signature explains in each specimen.
-These estimates are called **exposures**. If you already know which
-signatures to consider, you can go straight to refitting, even for a single
-specimen.
+These estimates are called **exposures**. One `libretto analyze` command
+returns the learned profiles, their catalog matches and the specimen
+exposures. Use standalone refitting if you already have a panel.
 
 [Quick start](#quick-start) · [Your data](#prepare-your-data) · [Read the results](#read-the-results) · [Troubleshooting](#troubleshooting) · [Guides](#guides)
 
@@ -13,8 +13,8 @@ specimen.
 
 | What you have | What you want | Command |
 | --- | --- | --- |
-| Counts for several specimens and a reference catalog | Learn profiles, select their number and estimate named exposures for every specimen | `libretto discover` |
-| The same inputs, with a concern that a few specimens dominate discovery | Screen the first result and repeat discovery once if specimens are removed | `libretto cohort` |
+| Counts and a reference catalog | Learn profiles, choose their number and estimate named exposures for every specimen | `libretto analyze` |
+| The same inputs, with a concern that a few specimens dominate discovery | Screen the first result and repeat the analysis once if specimens are removed | `libretto analyze --screen` |
 | Counts and a known catalog or previously matched panel | Estimate named exposures without learning new profiles | [`libretto refit`](#refit-a-specimen) |
 | Profiles from another analysis and a catalog | Identify which reference signatures explain the profiles | [`libretto match`](#match-existing-profiles) |
 
@@ -24,7 +24,7 @@ Use [the advanced guide](docs/advanced.md) for a single optimization
 
 ## Quick start
 
-Use Python 3.11 or newer in an active virtual environment. From the
+Use Python 3.12 or newer in an active virtual environment. From the
 Libretto checkout containing [pyproject.toml](pyproject.toml), run
 
 ```sh
@@ -40,12 +40,12 @@ The first fit can take longer while Numba compiles the numerical code.
 Each analysis needs a **new output directory**.
 
 ```sh
-libretto cohort --counts examples/counts.tsv --catalog examples/catalog.tsv \
+libretto analyze --screen --counts examples/counts.tsv --catalog examples/catalog.tsv \
     --settings examples/short.json --max-rank 2 --seed 17 --output-dir discovery
 ```
 
 Open `discovery/initial_rank_selection.tsv`. Both candidate ranks offer
-the same two signatures, A and B. Their prediction scores tie, so Libretto
+the same two signatures, A and B. Their penalized scores tie, so Libretto
 selects the smaller rank, **one learned profile**. The screen keeps all
 three specimens.
 
@@ -76,8 +76,8 @@ contains column names. Use TSV or CSV, optionally gzip-compressed.
 
 Match the channel definitions and genomic context of your catalog to your
 data. The command line aligns rows by label. In Python, put both matrices
-in the same row order. Discovery needs at least two channels and catalog
-support for every row. The default bootstrap and cohort screening also
+in the same row order. The catalog must cover every channel.
+The default bootstrap and optional screening also
 require a positive total in every specimen. See [input formats](docs/files.md#labeled-tables)
 for labels, missing values and optional metadata.
 
@@ -87,7 +87,7 @@ test up to 20 ranks. [Estimate the work](docs/performance.md#estimating-work)
 before starting a large analysis.
 
 ```sh
-libretto discover --counts counts.tsv --catalog catalog.tsv \
+libretto analyze --counts counts.tsv --catalog catalog.tsv \
     --seed 17 --output-dir analysis
 ```
 
@@ -132,19 +132,18 @@ libretto refit --counts examples/counts.tsv --catalog examples/catalog.tsv \
     --match matched --output-dir refitted
 ```
 
-Both discovery commands already perform matching and refitting. Use
-these separate steps when you have profiles from another source or want to
-apply a panel to other specimens.
+`analyze` already returns these results. Standalone commands let you work
+with profiles from another source or apply a panel to other specimens.
 
 ## Read the results
 
-For `discover`, use the filenames below. For `cohort`, use the
-`cleaned_` tables if a second pass ran, otherwise use `initial_`.
-The initial tables always cover the original cohort.
+Add `initial_` to each filename below. If `--screen` removed specimens,
+use `cleaned_` for the final result. The initial tables always cover
+the original cohort.
 
 | Question | File | What to look for |
 | --- | --- | --- |
-| How many profiles did Libretto learn? | `rank_selection.tsv` | The selected rank, its mean prediction loss and how many retained fits converged. |
+| How many profiles did Libretto learn? | `rank_selection.tsv` | The selected rank, refit loss, panel cost, total score and number of converged retained fits. |
 | What do the learned profiles look like? | `profiles.tsv`, `exposures.tsv` | Channel distributions and de novo contributions per specimen. Component numbers are local to this solution. |
 | Which references explain each profile? | `matches.tsv` | Each column gives the fitted mixture of named signatures for one profile. |
 | How much did each named signature contribute? | `named_exposures.tsv`, `fractions.tsv` | Expected mutation counts and shares of the specimen total, with one row per catalog signature. |
@@ -162,10 +161,12 @@ print(run.final.refit.E.round(1))
 print(run.removed, run.warnings)
 ```
 
-Read [how rank selection works](docs/advanced.md#how-libretto-selects-signatures)
-before interpreting the score. The catalog helps determine the winning
-rank. A low prediction loss alone cannot establish that an individual
-signature was correctly identified.
+For each rank, Libretto matches the learned profiles to the catalog.
+Each distinct panel gets one sparse refit across specimens. Libretto
+adds a cost per eligible signature to the mutation-weighted mean refit
+loss and keeps the lowest score. The winning refit supplies the named
+exposures. See [how rank selection works](docs/advanced.md#how-libretto-selects-signatures)
+before interpreting the score as evidence for a biological process.
 
 ## Troubleshooting
 
@@ -173,10 +174,10 @@ signature was correctly identified.
 | --- | --- |
 | The command says the destination exists | Choose a fresh `--output-dir`, including when the existing directory is empty. |
 | The catalog cannot explain a channel | Check the labels and orientation, then look for an all-zero row or a restricted panel that lacks support. |
-| A specimen disappeared from the final table | Inspect `run.removed` and the initial tables. Use `discover` to keep the full population. |
+| A specimen disappeared from the final table | Inspect `run.removed` and the initial tables. Omit `--screen` to keep the full population. |
 | A fit reached the iteration cap | Check whether it contributed to the selected rank. Review [convergence and stability](docs/advanced.md#inspect-a-run) before interpreting exposures. |
 | The selected rank is at a search boundary | Review nearby ranks and the number of specimens. See [rank limits](docs/advanced.md#configure-discovery). |
-| A saved discovery fails to load after an update | Keep the complete output directory. Check the [recorded prediction method](docs/files.md#result-directory), especially for runs labeled 0.4.17. |
+| A saved analysis fails to load after an update | Keep the entire output directory and check the [producer and method](docs/files.md#result-directory). Open old runs with the producing version. |
 
 Use `libretto COMMAND --help` for options. Progress and warnings go to
 standard error. Add `--details` for more progress information.
@@ -193,7 +194,7 @@ standard error. Add `--details` for more progress information.
 
 Libretto independently implements the Cornet fitting algorithm. Its
 workflow combines multiple starts, medoid restarts, alignment and averaging
-of profiles, channel prediction and sparse catalog fitting. The optional
+of profiles, penalized panel selection and sparse catalog fitting. The optional
 Gini screen draws on MuSiCal.
 
 Please credit the original authors when using these methods. The first two

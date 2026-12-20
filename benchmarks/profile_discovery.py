@@ -30,18 +30,12 @@ def discovery_profile():
         return record
 
     def run():
-        return discovery.discover(x, catalog=catalog, min_rank=4, max_rank=4, replicates=8,
-                                  seed=903, workers=1, min_iter=100, max_iter=100)
+        return discovery.analyze(x, catalog=catalog, min_rank=4, max_rank=4, replicates=8,
+                                  seed=903, workers=1, min_iter=100, max_iter=100).final
 
     baseline = run()
     durations = defaultdict(list)
-    make_scorer = discovery.scorer
-
-    def profiled_scorer(*args, **kwargs):
-        return timed("channel_prediction", make_scorer(*args, **kwargs))
-
     with ExitStack() as stack:
-        stack.enter_context(patch.object(discovery, "scorer", profiled_scorer))
         for module, names in (
                 (discovery, ("_prepare", "burdens", "sampling_columns", "fingerprint", "match", "refit")),
                 (optimizer, ("prepare", "_optimize", "project", "nnls")),
@@ -53,7 +47,7 @@ def discovery_profile():
             calls.clear()
             start = perf_counter()
             result = run()
-            calls["discover"].append(perf_counter() - start)
+            calls["analyze"].append(perf_counter() - start)
             calls.setdefault("_uncertain", [])
             calls.setdefault("_refine", [])
             check_repeat(baseline, result)

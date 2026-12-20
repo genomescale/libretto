@@ -84,21 +84,21 @@ def test_consensus_preserves_singletons_and_identical_columns_only():
         np.testing.assert_array_equal(result["W"][:, 0], expected)
 
 
-def test_channel_minimum_uses_loss_and_prefers_lower_ties():
-    ranks = [dict(rank=k, channel_loss=np.array(loss))
+def test_fully_penalized_uses_loss_and_prefers_lower_ties():
+    ranks = [dict(rank=k, panel=(str(k),), refit_objectives=loss)
              for k, loss in [(2, [1., 2., 3., 2.]), (3, [1., 1., 1., 1.]), (4, [0., 0., 3., 1.])]]
-    decision = select_rank(ranks, 4)
-    assert decision["rule"] == "channel_minimum"
+    decision = select_rank(ranks, [1]*4, .003)
+    assert decision["rule"] == "fully_penalized"
     assert decision["selected_rank"] == 3
     assert "stable_ranks" not in decision
-    assert decision["channel_deviance"] == (2., 1., 1.)
+    assert decision["scores"] == (2.003, 1.003, 1.003)
     assert decision["boundary"] is None
 
 
-def test_channel_minimum_upper_boundary_reports_specimen_limit():
-    ranks = [dict(rank=k, channel_loss=np.array(loss))
+def test_fully_penalized_upper_boundary_reports_specimen_limit():
+    ranks = [dict(rank=k, panel=(str(k),), refit_objectives=loss)
              for k, loss in [(1, [1., 1.]), (2, [0., 1.])]]
-    decision = select_rank(ranks, 2)
+    decision = select_rank(ranks, [1]*2, .003)
     assert decision["selected_rank"] == 2
     assert decision["boundary"] == "upper" and decision["specimen_limit"]
 

@@ -12,7 +12,7 @@ FAST = dict(max_iter=3, min_iter=2, check_interval=1, replicates=2, max_rank=2)
 
 
 def test_default_replicates_per_rank():
-    result = li.discover(X, catalog=CATALOG, seed=42, max_rank=2, max_iter=2)
+    result = li.analyze(X, catalog=CATALOG, seed=42, max_rank=2, max_iter=2).final
     assert li.defaults().replicates == result.settings.replicates == 160
     assert [len(rank.replicates) for rank in result.ranks] == [160, 160]
     assert li.defaults().starts == result.settings.starts == 4
@@ -23,8 +23,8 @@ def test_fixed_rank_experiment():
     data = np.array([[6, 2], [2, 6]])
     samples = [data, [[6, 4], [2, 4]], [[7, 7], [1, 1]]]
     fits = {(1, r): dict(bootstrap=s) for r, s in enumerate(samples)}
-    result = li.discover(data, catalog=CATALOG, max_rank=1, replicates=3, seed=0,
-                         draws={"fits": fits}, detail=True)
+    result = li.analyze(data, catalog=CATALOG, max_rank=1, replicates=3, seed=0,
+                         draws={"initial": {"fits": fits}}, detail=True).final
     assert result.rank == 1 and tuple(result.retained) == (0, 1)
     assert result.converged == 3 and result.retained_converged == 2
     assert all(f.iterations == 0 and not f.start_objectives for f in result.fits)
@@ -36,14 +36,14 @@ def test_fixed_rank_experiment():
     # Six times the median minus five times the smallest error.
     boundary = 6 * 2.764105078379 - 5 * 2.092992575058
     assert result.filter_evidence.boundary == pytest.approx(boundary, rel=0, abs=1.2e-9)
-    assert result.selection.rule == "channel_minimum" and result.selection.tested_ranks == (1,)
+    assert result.selection.rule == "fully_penalized" and result.selection.tested_ranks == (1,)
     np.testing.assert_allclose(result.W[:, 0], np.array([9, 7])/16, atol=1e-12)
     np.testing.assert_allclose(result.H[0], np.array([544, 480])/65, atol=1e-12)
     assert result.total_error == pytest.approx(2.252203763794, abs=1e-10)
     assert "stable" not in result and result.supports[0] == 2 and result.mean_silhouette == 1
     np.testing.assert_allclose(result.match.B[:, 0], np.array([29, 19])/48, atol=1e-10)
     np.testing.assert_allclose(result.refit.E, np.array([[22, 2], [2, 22]])/3, atol=1e-10)
-    assert result.selection.channel_deviance[0] == pytest.approx(14.7285494713)
+    assert result.selection.scores[0] == pytest.approx(.008)
 
 
 def test_isolated_fit_and_zero_target(tmp_path):
@@ -60,7 +60,7 @@ def test_isolated_fit_and_zero_target(tmp_path):
 @pytest.mark.parametrize("bad", [True, 1., -1, 2**64])
 def test_bad_seeds(bad):
     with pytest.raises(ValueError):
-        li.discover(X, catalog=CATALOG, seed=bad)
+        li.analyze(X, catalog=CATALOG, seed=bad)
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -69,26 +69,26 @@ def test_bad_seeds(bad):
     dict(filter_multiplier=-1)])
 def test_preflight(kwargs):
     with pytest.raises(ValueError):
-        li.discover(X, catalog=CATALOG, **kwargs)
+        li.analyze(X, catalog=CATALOG, **kwargs)
 
 
 @pytest.mark.parametrize("key,value", [
     ("initialization", "random"),
     ("mean_threshold", .7), ("min_threshold", .2), ("retention_threshold", .2),
-    ("selection", "channel_minimum"), ("selection_alpha", .05), ("gap_distance", "cosine"),
+    ("selection", "fully_penalized"), ("selection_alpha", .05), ("gap_distance", "cosine"),
     ("consensus", "medoid"), ("filter", "mad"), ("filter_alpha", .05), ("tail_percentile", 90.),
 ])
 def test_removed_settings_are_rejected_even_at_their_former_defaults(key, value):
     assert key not in li.defaults()
     with pytest.raises(ValueError, match=f"unknown settings.*{key}"):
-        li.discover(X, catalog=CATALOG, **FAST, **{key: value})
+        li.analyze(X, catalog=CATALOG, **FAST, **{key: value})
 
 
 def test_no_initializer_setting_for_isolated_or_cohort_fits():
     with pytest.raises(ValueError, match="initialization"):
         li.fit(X, 2, initialization="random", max_iter=1)
     with pytest.raises(ValueError, match="initialization"):
-        li.discover_cohort(X, catalog=CATALOG, initialization="flat", **FAST)
+        li.analyze(X, screen=True, catalog=CATALOG, initialization="flat", **FAST)
 
 
 def test_draw_containers_and_eligibility_before_scheduling(monkeypatch):
@@ -98,22 +98,22 @@ def test_draw_containers_and_eligibility_before_scheduling(monkeypatch):
         with pytest.raises(ValueError, match="draws"):
             li.fit(X, rank=1, draws=bad)
         with pytest.raises(ValueError, match="draws"):
-            li.discover_cohort(X, catalog=CATALOG, draws=bad, **FAST)
+            li.analyze(X, screen=True, catalog=CATALOG, draws=bad, **FAST)
         with pytest.raises(ValueError, match="draws"):
-            li.discover(X, catalog=CATALOG, draws=bad, **FAST)
+            li.analyze(X, catalog=CATALOG, draws=bad, **FAST)
     for draws in [
         {"initial": []}, {"cleaned": {"fits": []}}, {"initial": {"references": {}}},
         {"initial": {"unknown": {}}},
     ]:
         with pytest.raises(ValueError):
-            li.discover_cohort(X, catalog=CATALOG, draws=draws, **FAST)
+            li.analyze(X, screen=True, catalog=CATALOG, draws=draws, **FAST)
     for fits in [
         {1: {}}, {(1,): {}}, {(1, 0): []}, {(1, 0): {"bad": []}},
         {(True, 0): {}}, {(1, False): {}}, {(1, 0.): {}}, {(1, 2): {}},
         {(3, 0): {}}, {(1, 0): {"bootstrap": X}},
     ]:
         with pytest.raises(ValueError):
-            li.discover(X, catalog=CATALOG, bootstrap=False, draws={"fits": fits}, **FAST)
+            li.analyze(X, catalog=CATALOG, bootstrap=False, draws={"initial": {"fits": fits}}, **FAST)
 
 
 def test_cli_rejects_invalid_fits_before_work(tmp_path, capsys):
@@ -123,9 +123,9 @@ def test_cli_rejects_invalid_fits_before_work(tmp_path, capsys):
     catalog = tmp_path / "catalog.tsv"
     catalog.write_text("id\tA\na\t1\nb\t1\n")
     config = tmp_path / "config.json"
-    config.write_text('{"draws":{"fits":[]}}')
+    config.write_text('{"draws":{"initial":{"fits":[]}}}')
     with pytest.raises(SystemExit) as err:
-        main(["discover", "--counts", str(x), "--catalog", str(catalog), "--settings", str(config),
+        main(["analyze", "--counts", str(x), "--catalog", str(catalog), "--settings", str(config),
               "--output-dir", str(tmp_path / "bad")])
     assert err.value.code == 2 and "draws.fits" in capsys.readouterr().err
     assert not (tmp_path / "bad").exists()
@@ -138,15 +138,15 @@ def test_counts_and_exact_totals():
     with pytest.raises(ValueError):
         li.Matrix([[2**53+1], [0.5]])
     with pytest.raises(ValueError, match="trial count"):
-        li.discover([[2**63], [0]], catalog=CATALOG)
+        li.analyze([[2**63], [0]], catalog=CATALOG)
     with pytest.raises(ValueError):
-        li.discover(np.ma.array(X, mask=X == 1), catalog=CATALOG)
+        li.analyze(np.ma.array(X, mask=X == 1), catalog=CATALOG)
     counts = np.ma.array([[0, 1], [0, 1]], mask=False)
     with pytest.raises(ValueError, match="positive burdens"):
-        li.discover(counts, catalog=CATALOG)
+        li.analyze(counts, catalog=CATALOG)
     with pytest.raises(ValueError, match="positive burdens"):
-        li.discover_cohort(counts, catalog=CATALOG, bootstrap=False)
-    result = li.discover(counts, catalog=CATALOG, bootstrap=False, **FAST)
+        li.analyze(counts, screen=True, catalog=CATALOG, bootstrap=False)
+    result = li.analyze(counts, catalog=CATALOG, bootstrap=False, **FAST).final
     assert result.H.shape[1] == 2 and not result.H[:, 0].any()
     assert result.selection.tested_ranks == (1, 2)
 
@@ -169,8 +169,8 @@ def test_typed_axes_and_zero_sign():
 @pytest.mark.parametrize("seed", [0, 2**63 + 1, 2**64-1, None])
 def test_worker_replay_and_diagnostics(seed, tmp_path):
     state = np.random.get_state()
-    first = li.discover(X, catalog=CATALOG, seed=seed, **FAST)
-    second = li.discover(X, catalog=CATALOG, seed=first.seed, workers=2, detail=True, **FAST)
+    first = li.analyze(X, catalog=CATALOG, seed=seed, **FAST).final
+    second = li.analyze(X, catalog=CATALOG, seed=first.seed, workers=2, detail=True, **FAST).final
     assert second.rank == first.rank and first.seed == second.diagnostics.seed
     assert first.diagnostics.seed_origin == ("generated" if seed is None else "explicit")
     np.testing.assert_equal(np.random.get_state(), state)
@@ -185,13 +185,13 @@ def test_worker_replay_and_diagnostics(seed, tmp_path):
     path = li.save(first, tmp_path / "saved")
     d = li.load_diagnostics(path / "diagnostics.json")
     assert li.verify(X, diagnostics=d, W=first.W).seed == first.seed
-    assert li.verify(X, discovery=li.load(path)).scope == "full"
+    assert li.verify(X, analysis=li.load(path)).scope == "full"
     with pytest.raises(ValueError):
         li.verify(X, diagnostics=li.Record(d, seed=False), W=first.W)
     with pytest.raises(ValueError):
         li.verify(X, diagnostics=li.Record(d, completed=False), W=first.W)
     with pytest.raises(ValueError):
-        li.verify(X, discovery=first, W=first.W)
+        li.verify(X, analysis=first, W=first.W)
 
 
 @pytest.mark.parametrize("h,burden,expected", [
@@ -226,7 +226,7 @@ def test_no_second_pass_after_rejected_union(monkeypatch):
     import libretto.discovery as module
     monkeypatch.setattr(module, "_screen", lambda *args: li.screen(
         [[512]*3], [[500,1,1],[1,1,500]]).diagnostics)
-    result = li.discover_cohort([[256]*3, [256]*3], catalog=CATALOG, **FAST)
+    result = li.analyze([[256]*3, [256]*3], screen=True, catalog=CATALOG, **FAST)
     assert len(result.proposed) == 2 and not result.removed
     assert result.cleaned is None and result.final is result.initial
     assert result.diagnostics.screen.outcome == "fewer than two survivors"
@@ -236,12 +236,12 @@ def test_failed_cleaned_pass_not_replaced(monkeypatch):
     import libretto.discovery as module
     monkeypatch.setattr(module, "_screen", lambda *args: li.screen([[512]*3], [[500,1,1]]).diagnostics)
     with pytest.raises(ValueError, match="cleaned discovery failed"):
-        li.discover_cohort([[256]*3, [256]*3], catalog=CATALOG, min_rank=3, max_rank=3, replicates=1, max_iter=1)
+        li.analyze([[256]*3, [256]*3], screen=True, catalog=CATALOG, min_rank=3, max_rank=3, replicates=1, max_iter=1)
 
 
 def test_publication_error_and_retry(tmp_path, monkeypatch):
     from libretto import storage
-    r = li.discover(X, catalog=CATALOG, seed=1, **FAST)
+    r = li.analyze(X, catalog=CATALOG, seed=1, **FAST).final
     path = tmp_path / "output"
     def interrupt(*args):
         raise OSError("interrupted")
@@ -295,19 +295,19 @@ def test_singleton_warning_automatic_only(tmp_path, capsys):
 
     settings = dict(max_rank=2, replicates=1, seed=42, max_iter=200, min_iter=2)
     x = [[1, 1], [2, 3]]
-    r = li.discover(x, catalog=CATALOG, **settings)
+    r = li.analyze(x, catalog=CATALOG, **settings).final
     warnings = [w for w in r.warnings if "by convention" in w]
     assert len(warnings) == 2
     for k, msg in enumerate(warnings, 1):
         assert f"initial rank {k}" in msg and "1 of 1" in msg
-    for r in (li.discover(x, catalog=CATALOG, min_rank=2, **settings),
-              li.discover([[1], [1]], catalog=CATALOG, **settings)):
+    for r in (li.analyze(x, catalog=CATALOG, min_rank=2, **settings).final,
+              li.analyze([[1], [1]], catalog=CATALOG, **settings).final):
         assert all("by convention" not in w for w in r.warnings)
     path = tmp_path/"counts.tsv"
     path.write_text("id\tx\ty\na\t1\t1\nb\t2\t3\n")
     catalog = tmp_path/"catalog.tsv"
     catalog.write_text("id\tA\na\t1\nb\t1\n")
-    main(["discover", "--counts", str(path), "--catalog", str(catalog), "--output-dir", str(tmp_path/"run"),
+    main(["analyze", "--counts", str(path), "--catalog", str(catalog), "--output-dir", str(tmp_path/"run"),
           "--max-rank", "2", "--replicates", "1", "--seed", "42", "--max-iter", "3"])
     assert capsys.readouterr().err.count("by convention") == 2
     d = li.load_diagnostics(tmp_path/"run"/"diagnostics.json")
@@ -319,8 +319,8 @@ def test_singleton_warning_after_filter(equal):
     data = np.array([[6, 2], [2, 6]])
     samples = [data, data if equal else [[6, 4], [2, 4]]]
     fits = {(1, i): dict(bootstrap=s) for i, s in enumerate(samples)}
-    r = li.discover(data, catalog=CATALOG, seed=5, filter_multiplier=0,
-                    draws={"fits": fits}, **FAST)
+    r = li.analyze(data, catalog=CATALOG, seed=5, filter_multiplier=0,
+                    draws={"initial": {"fits": fits}}, **FAST).final
     assert len(r.ranks[0].retained) == (2 if equal else 1)
     messages = [w for w in r.ranks[0].warnings if "by convention" in w]
     if equal:
@@ -340,8 +340,8 @@ def test_selected_and_discarded_cap_warnings(capped, monkeypatch):
         return result
 
     monkeypatch.setattr(module, "run_fit", fit)
-    r = li.discover([[1, 1, 4], [2, 3, 1]], catalog=CATALOG, min_rank=2, max_rank=3, replicates=1,
-                    seed=42, max_iter=3)
+    r = li.analyze([[1, 1, 4], [2, 3, 1]], catalog=CATALOG, min_rank=2, max_rank=3, replicates=1,
+                    seed=42, max_iter=3).final
     assert r.rank in (2, 3)
     cap, = [w for w in r.warnings if "reached the iteration cap" in w]
     assert f"rank {capped}" in cap and ("selected consensus" in cap) == (capped == r.rank)
@@ -372,9 +372,9 @@ def test_prepare_once_per_population(monkeypatch):
     monkeypatch.setattr(module, "fingerprint", count)
     monkeypatch.setattr(module, "burdens", totals)
     monkeypatch.setattr(module, "sampling_columns", columns)
-    for discover in (li.discover, li.discover_cohort):
+    for screen in (False, True):
         calls.clear()
-        discover(x, catalog=CATALOG, seed=0, max_rank=2, replicates=3, max_iter=2)
+        li.analyze(x, catalog=CATALOG, screen=screen, seed=0, max_rank=2, replicates=3, max_iter=2)
         assert calls.count("identity") == calls.count("burden") == calls.count("sampling") == 1
     calls.clear()
     fit = li.fit(x, 1, seed=0, max_iter=2)

@@ -9,7 +9,7 @@
 | Use a settings file or check the defaults | [Analysis settings](#analysis-settings) |
 | Find the chosen rank and named exposures | [Result tables](#result-tables) |
 | Export a single specimen for downstream analysis | [Specimen outputs](#specimen-outputs) |
-| Reopen a run or identify its prediction method | [Result directory](#result-directory) and [loading and checking results](#loading-and-checking-results) |
+| Reopen a run or identify its selection method | [Result directory](#result-directory) and [loading and checking results](#loading-and-checking-results) |
 
 ## Labeled tables
 
@@ -152,9 +152,8 @@ containing the following object.
 - `"channel_system": "SBS96"` declares the study's interpretation of an
   aligned 96-row matrix. Supply it only after checking that the rows represent
   the full pyrimidine-oriented single-base substitution system in their
-  stated order. Automatic matching cleanup assumes SBS96 for an undeclared
-  96-channel system. Declare a different system or explicitly disable
-  cleanup when those rows represent something else.
+  stated order. Optional SBS96 matching cleanup requires 96 channels and
+  an SBS96 or absent channel declaration. It defaults to off.
 
 `read_matrix(path, metadata=None, *, numeric="real")` accepts an explicit
 metadata path. By default it looks for the adjacent JSON file.
@@ -162,17 +161,16 @@ metadata path. By default it looks for the adjacent JSON file.
 ## Analysis settings
 
 `libretto defaults` prints the scientific discovery defaults as JSON.
-`discover` and `cohort` accept a complete or partial settings object via
+`analyze` accepts a complete or partial settings object via
 `--settings FILE`. Keep this file separate from matrix metadata. Use
-Python keyword names, JSON numbers and booleans, and `null` for automatic
-or disabled choices where supported. For example, `"match_cleanup": null`
-selects cleanup according to the channel system and `"burden_multiplier": null`
-disables common scaling. Explicit CLI options override the file.
+Python keyword names, JSON numbers and booleans. `"burden_multiplier": null`
+disables common scaling. `"match_cleanup": true` enables SBS96 background
+cleanup. Explicit CLI options override the file.
 
 With [the short example settings](../examples/short.json), adding
 `--max-rank 2` overrides `"max_rank": 1` and keeps the two replicates per
-rank. Use `--seed` for discovery draws and `--channel-seed` for the held-out
-partitions. The latter defaults to zero. The isolated `fit` command accepts
+rank. Use `--seed` for discovery draws and `--screen` for a Gini screen.
+The isolated `fit` command accepts
 the five optimizer settings `embedding_dimension`, `min_iter`, `max_iter`,
 `check_interval` and `tolerance`. Pass the prepared matrix and rank directly
 with `--prepared` and `--rank`.
@@ -181,10 +179,10 @@ All JSON sources reject repeated keys, including nested keys, before
 applying overrides. A saved `$mapping` also rejects repeated typed keys.
 Integer 1 and string "1" remain distinct.
 
-Both `discover` and `cohort` require `--catalog`, even for a single fixed
+`analyze` requires `--catalog`, even for a single fixed
 rank. Supply the catalog separately from `--settings`. Each reference
 needs a positive column total. Together the references must cover every
-channel, and prediction requires at least two channels. The standalone
+channel. The standalone
 `match` and `refit` commands accept their settings directly on the command
 line.
 
@@ -193,17 +191,14 @@ line.
 The installed package supplies `diagnostics.producer.version`. The result
 has no independent version number. `diagnostics.methods` identifies what ran.
 Discovery pools rank one, fits Cornet at higher ranks, projects exposures
-by NNLS, matches and refits by sparse KL, and records `em_newton` for
-unpenalized KL channel prediction. All three catalog stages share the
-EM and Newton solver. Cohorts also record Gini screening. Isolated
-operations report just their own methods.
+by NNLS and matches and refits by sparse KL. `methods.selection` records
+`fully_penalized`. Screening adds `screen="gini"` to the analysis methods.
+Isolated operations record just their own methods.
 
-**Checking a 0.4.17 run.** Libretto 0.4.17 at commit `841d79a` recorded
-`methods.prediction` as `multiplicative_updates`. This checkout records
-`em_newton` under the same package version. Check that field in
-`diagnostics.json` before comparing runs. The current loader rejects
-discovery and cohort records with the earlier method. Open those runs with
-the producing version of the code or rerun the analysis in a fresh directory.
+**Opening earlier results.** Version 0.4.18 introduced the `analyze`
+operation and penalized selection evidence. Open older discovery or cohort
+bundles with the producing code. To compare new results, rerun from the
+original counts and catalog in a fresh directory.
 
 Libretto checks `--output-dir` before reading inputs or running an analysis.
 An existing file, directory or symbolic link, including a dangling link,
@@ -233,9 +228,9 @@ them through `rank.fits[i]`. Standalone fits retain their specimen errors.
 
 ### Result tables
 
-For `discover`, start with `rank_selection.tsv` and find the row with
-`Selected=True`. For `cohort`, use the `cleaned_` tables when a second pass
-runs and the `initial_` tables otherwise. The cleaned pass contains only
+For `analyze`, start with `initial_rank_selection.tsv` and find the row
+with `Selected=True`. Use the `cleaned_` tables if screening triggered a
+second pass. The cleaned pass contains only
 the surviving specimens. Use `run.removed` on a loaded cohort to identify
 exclusions. A CLI `--cohort-id Demo` puts `Demo_` first, as in
 `Demo_initial_rank_selection.tsv`.
@@ -251,18 +246,17 @@ preserve axis identities. The rank summary is a plain TSV.
 | `matches.tsv` | References × components | Final mixtures `match.B`. Any positive entry places its reference in the panel. |
 | `named_exposures.tsv` | References × specimens | Expected counts `refit.E` on the selected panel |
 | `fractions.tsv` | References × specimens | Estimated fractions of each observed burden, `refit.fractions` |
-| `channel_loss.tsv` | Tested ranks × specimens | Paired held-out Poisson deviance averaged over 100 channel partitions |
-| `rank_selection.tsv` | One row per tested rank | `Rank`, `Selected`, `Retained_Replicates`, `Converged_Retained_Replicates`, `Restart_Medoids`, `Channel_Deviance`, `Panel_Size` |
+| `refit_objectives.tsv` | Tested ranks × specimens | Forward KL plus the specimen sparsity penalty, zero for a zero-burden specimen |
+| `rank_selection.tsv` | One row per tested rank | `Rank`, `Selected`, `Retained_Replicates`, `Converged_Retained_Replicates`, `Restart_Medoids`, `Panel_Size`, `Refit_Loss`, `Panel_Cost`, `Penalized_Score` |
 
 All reference tables keep the full catalog order, including zero rows.
 `Panel_Size` counts eligible reference names. This can differ from both
 the number of discovered components and the number of positive exposures
-in one specimen. Channel loss has one row per rank even if two ranks gave
-identical panels. Average that row to recover the corresponding entry
-of `selection.channel_deviance`. Each pass records
-the number of paired splits in `selection.channel_partitions` and their seed
-in `settings.channel_seed`. Verification requires the recorded partition
-count to agree with the method. The numerical result also records the
+in one specimen. Weight the specimen objectives by their original mutation
+counts and divide by the total mutation count to recover `Refit_Loss`.
+`Panel_Cost` equals `panel_penalty` times `Panel_Size`. Their sum is
+`Penalized_Score`. These columns correspond to `selection.refit_loss`,
+`selection.panel_cost` and `selection.scores`. Each pass records the
 panel at every rank and the winning `match.panel` in catalog order.
 
 | Standalone command | Tables or summary | Interpretation |
@@ -342,8 +336,8 @@ or prove that a consistent rewritten history is genuine. Incompatible files
 and contradictory method records fail. Discovery verification can warn
 when the package, Python, platform or numerical library versions differ.
 
-Within one pass, identical panels must have identical per-specimen channel
-losses. Screen proposals must agree with the recorded component traces.
+Within one pass, identical panels must have identical per-specimen refit
+objectives. Screen proposals must agree with the recorded component traces.
 Standalone screening proposes removals and always retains all specimens.
 Checking X, W and H establishes the identity of the supplied matrices.
 Independent validation of named assignments requires the original catalog

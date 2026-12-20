@@ -78,6 +78,11 @@ def _check_fit_errors(fit, settings, *, pooled=False):
 
 def _check_screen(source, H):
     screen, d = source.screen, source.initial
+    if screen is None:
+        _require(not source.history.has_cleaned and "initial_rank" not in source.history,
+                 "unexpected screen history")
+        return
+    _require("initial_rank" in source.history, "missing screen history")
     _require(screen.producer == source.producer
              and screen.specimens == d.specimens and screen.positions == d.positions
              and screen.X_id == d.X_id and screen.H_id == d.H_id, "screen inputs")
@@ -292,9 +297,10 @@ def _check_methods(d):
     _require(isinstance(d.producer.python, str) and isinstance(d.producer.build, str)
              and isinstance(d.producer.libraries, Mapping), "producer build")
     ranks = ()
-    if d.operation in ("cohort", "discover"):
-        ranks = (d.initial if d.operation == "cohort" else d).selection.tested_ranks
-    _require(d.methods == methods(d.operation, ranks), "unsupported method convention")
+    if d.operation in ("analyze", "pass"):
+        ranks = (d.initial if d.operation == "analyze" else d).selection.tested_ranks
+    screened = d.operation == "analyze" and d.screen is not None
+    _require(d.methods == methods(d.operation, ranks, screened=screened), "unsupported method convention")
 
 
 def _check_controls(d):
@@ -307,7 +313,7 @@ def _check_controls(d):
 
 
 def _check_pass(d, history):
-    _require(d.operation == "discover" and d.completed is True, "incomplete discovery")
+    _require(d.operation == "pass" and d.completed is True, "incomplete discovery")
     _require(d.history == history, "conflicting population history")
     _check_controls(d)
     labels(d.channels, len(d.channels), "channel")
@@ -375,16 +381,23 @@ def _check_pass(d, history):
         with _at(f"rank {row.rank}"):
             _check_rank(row, s, n)
             _check_panel(row.panel, d.match.references)
-            loss = _vector(row.channel_loss, n, "channel loss")
+            loss = _vector(row.refit_objectives, n, "refit objectives")
+            for objective, burden in zip(row.refit_objectives, d.burdens, strict=True):
+                _require(type(objective) is float and (objective >= s.refit_penalty if burden else objective == 0),
+                         "invalid specimen objective")
             previous = panel_losses.setdefault(row.panel, loss)
             _require(previous is loss or np.array_equal(previous, loss),
-                     "different channel losses for identical panel")
-    decision = select_rank(d.ranks, n)
+                     "different refit objectives for identical panel")
+    expected = tuple(fit.objective if fit is not None else 0. for fit in f.fits)
+    _require(d.ranks[d.rank - s.min_rank].refit_objectives == expected,
+             "selected objectives differ from the winning refit")
+    decision = select_rank(d.ranks, d.burdens, s.panel_penalty)
     for key, value in Record(decision).items():
         if key != "warnings":
             _require(key in d.selection, f"missing selection decision field {key}")
             _require(type(d.selection[key]) is type(value) and d.selection[key] == value,
                      f"selection decision differs for {key}")
+    _require(d.selection.keys() == decision.keys(), "unexpected selection fields")
     _require(all(isinstance(k, str) and len(k) == 64 for k in (d.X_id, d.W_id, d.H_id)),
              "missing matrix identity")
 
@@ -392,7 +405,7 @@ def _check_pass(d, history):
 def _passes(source):
     _require(source.completed is True, "run did not complete")
     _check_history(source.history)
-    if source.operation == "cohort":
+    if source.operation == "analyze":
         _check_controls(source)
         _require((source.cleaned is not None) == source.history.has_cleaned, "missing cleaned pass")
         passes = {"initial": source.initial}
@@ -402,7 +415,7 @@ def _passes(source):
         passes = {source.pass_name: source}
     for name, d in passes.items():
         with _at(f"{name} pass"):
-            if source.operation == "cohort":
+            if source.operation == "analyze":
                 _require(d.pass_name == name, "incorrect pass name")
                 for field in ("seed", "settings", "workers", "producer", "seed_origin"):
                     _require(d[field] == source[field], f"inconsistent cohort {field}")
@@ -419,7 +432,7 @@ def _passes(source):
 
 
 def _complete(result, d):
-    _require(result.operation == "discover" and result.pass_name == d.pass_name
+    _require(result.operation == "pass" and result.pass_name == d.pass_name
              and result.diagnostics.completed is True, "pass incomplete")
     # Produced and restored cohorts share the pass record. A separately supplied
     # copy must support its own decisions as well as agree with the cohort.
@@ -491,10 +504,10 @@ def _populations(x, passes, name):
     return {"cleaned": x}, "selected"
 
 
-def _verify(X, discovery, W, diagnostics, H, pass_name, *, cohort):
-    if discovery is not None:
+def _verify(X, analysis, W, diagnostics, H, pass_name, *, cohort):
+    if analysis is not None:
         _require(W is None and H is None and diagnostics is None, "conflicting evidence sources")
-        source = discovery.diagnostics
+        source = analysis.diagnostics
     else:
         _require(W is not None and diagnostics is not None, "provide W and diagnostics together")
         source = diagnostics
@@ -502,29 +515,29 @@ def _verify(X, discovery, W, diagnostics, H, pass_name, *, cohort):
     if not isinstance(source, Record):
         source = Record(source)
     if cohort:
-        _require(source.operation == "cohort", "expected a complete cohort")
+        _require(source.operation == "analyze", "expected a complete cohort")
     elif source.history.has_cleaned and pass_name is None:
-        raise ValueError("choose pass_name='initial' or 'cleaned' for a two-pass discovery")
+        raise ValueError("choose pass_name='initial' or 'cleaned' for a two-pass analysis")
     name = "initial" if pass_name is None else pass_name
     passes = _passes(source)
     _require(name in passes, "requested pass is absent")
     populations, scope = _populations(matrix(X), passes, name)
     initial_H = None
     profiles = {}
-    if discovery is not None:
-        _require(discovery.operation == source.operation and validate_seed(discovery.seed) == source.seed,
-                 "discovery operation or seed")
-        if source.operation == "cohort":
-            _require(discovery.removed == source.history.removed
-                     and discovery.proposed == source.screen.proposed
-                     and (discovery.cleaned is not None) == source.history.has_cleaned, "cohort removals")
-            if discovery.final is not (discovery.cleaned or discovery.initial):
+    if analysis is not None:
+        _require(analysis.operation == source.operation and validate_seed(analysis.seed) == source.seed,
+                 "analysis operation or seed")
+        if source.operation == "analyze":
+            _require(analysis.removed == source.history.removed
+                     and analysis.proposed == (source.screen.proposed if source.screen else ())
+                     and (analysis.cleaned is not None) == source.history.has_cleaned, "cohort removals")
+            if analysis.final is not (analysis.cleaned or analysis.initial):
                 last = source.cleaned or source.initial
                 with _at(f"final {last.pass_name} pass"):
-                    _complete(discovery.final, last)
+                    _complete(analysis.final, last)
         for key, d in passes.items():
             with _at(f"{key} pass"):
-                result = discovery[key] if source.operation == "cohort" else discovery
+                result = analysis[key] if source.operation == "analyze" else analysis
                 w, h = _complete(result, d)
             profiles[key] = w
             if key == "initial":
@@ -544,7 +557,7 @@ def _verify(X, discovery, W, diagnostics, H, pass_name, *, cohort):
                 _identity(h, d.H_id, "exposures")
                 if name == "initial":
                     initial_H = h.values
-    if source.operation == "cohort":
+    if source.operation == "analyze":
         _check_screen(source, initial_H)
     current = provenance()
     observations = {}
@@ -563,13 +576,13 @@ def _verify(X, discovery, W, diagnostics, H, pass_name, *, cohort):
             X=populations[key], W=w, pass_name=key, positions=d.positions, rank=d.rank,
             settings=d.settings, seed=d.seed, workers=d.workers, scope=scope,
             warnings=warnings, producer=d.producer, methods=d.methods, history=d.history,
-            checked=("X", "W", "H") if discovery is not None or H is not None else ("X", "W"))
+            checked=("X", "W", "H") if analysis is not None or H is not None else ("X", "W"))
     if cohort:
         return Record(initial=observations["initial"], cleaned=observations.get("cleaned"))
     return observations[name]
 
 
-def verify(X: Matrix | ArrayLike, *, discovery: Record | None = None,
+def verify(X: Matrix | ArrayLike, *, analysis: Record | None = None,
            W: Matrix | ArrayLike | None = None, diagnostics: Record | None = None,
            H: Matrix | ArrayLike | None = None, pass_name: str | None = None) -> Record:
     """Check the recorded decisions and the identities of X, W and any supplied H.
@@ -578,14 +591,14 @@ def verify(X: Matrix | ArrayLike, *, discovery: Record | None = None,
     recompute named attribution, which requires the original catalog.
     """
     try:
-        return _verify(X, discovery, W, diagnostics, H, pass_name, cohort=False)
+        return _verify(X, analysis, W, diagnostics, H, pass_name, cohort=False)
     except (TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as exc:
-        raise ValueError(f"incomplete or unsupported discovery evidence: {exc}") from exc
+        raise ValueError(f"incomplete or unsupported analysis evidence: {exc}") from exc
 
 
-def verify_cohort(X: Matrix | ArrayLike, *, discovery: Record) -> Record:
-    """Validate a complete cohort once and return both observations before either search."""
+def verify_analysis(X: Matrix | ArrayLike, *, analysis: Record) -> Record:
+    """Validate an analysis and return observations for every completed pass."""
     try:
-        return _verify(X, discovery, None, None, None, None, cohort=True)
+        return _verify(X, analysis, None, None, None, None, cohort=True)
     except (TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as exc:
-        raise ValueError(f"incomplete or unsupported discovery evidence: {exc}") from exc
+        raise ValueError(f"incomplete or unsupported analysis evidence: {exc}") from exc

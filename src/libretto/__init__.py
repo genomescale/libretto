@@ -24,11 +24,11 @@ def provenance() -> dict:
 
 from .settings import defaults, validate_settings
 from .catalog import match, reconstruct, refit
-from .discovery import discover, discover_cohort, fit
+from .discovery import analyze, fit
 from .selection import assignment
 from .screening import screen
-from .verification import verify, verify_cohort
+from .verification import verify, verify_analysis
 
-__all__ = ["Matrix", "Record", "defaults", "validate_settings", "fit", "discover",
-           "discover_cohort", "match", "refit", "reconstruct", "assignment", "screen", "verify", "verify_cohort",
+__all__ = ["Matrix", "Record", "defaults", "validate_settings", "fit", "analyze",
+           "match", "refit", "reconstruct", "assignment", "screen", "verify", "verify_analysis",
            "fingerprint", "provenance", "load", "load_diagnostics", "read_matrix", "save"]

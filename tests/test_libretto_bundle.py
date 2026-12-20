@@ -21,7 +21,7 @@ def _refresh(path, member, obj):
 
 
 def test_rank_evidence_and_detailed_fits(tmp_path):
-    result = li.discover(X, catalog=CATALOG, max_rank=2, replicates=2, max_iter=2, detail=True, seed=0)
+    result = li.analyze(X, catalog=CATALOG, max_rank=2, replicates=2, max_iter=2, detail=True, seed=0).final
     path = li.save(result, tmp_path / "analysis")
     evidence = json.loads((path / "diagnostics.json").read_text())
     assert evidence["package"] == "libretto" and evidence["producer"]["version"] == li.__version__
@@ -46,11 +46,11 @@ def test_rank_evidence_and_detailed_fits(tmp_path):
             assert "sample_errors" not in recorded
             np.testing.assert_array_equal(fit.sample_errors, raw.sample_errors)
             assert not fit.sample_errors.flags.writeable
-    assert li.verify(X, discovery=restored).scope == "full"
+    assert li.verify(X, analysis=restored).scope == "full"
 
 
 def test_incomplete_evidence_and_mixed_payloads(tmp_path):
-    run = li.discover(X, catalog=CATALOG, max_rank=1, replicates=1, max_iter=2, seed=42)
+    run = li.analyze(X, catalog=CATALOG, max_rank=1, replicates=1, max_iter=2, seed=42).final
     path = li.save(run, tmp_path / "saved")
     evidence = json.loads((path / "diagnostics.json").read_text())
     del evidence["producer"]["version"]
@@ -69,12 +69,12 @@ def test_incomplete_evidence_and_mixed_payloads(tmp_path):
         li.load(path)
 
 
-@pytest.mark.parametrize("operation", ["fit", "discover"])
+@pytest.mark.parametrize("operation", ["fit", "pass"])
 def test_saved_settings_reject_removed_initializer(tmp_path, operation):
     if operation == "fit":
         run = li.fit(X, 2, seed=1, max_iter=1)
     else:
-        run = li.discover(X, catalog=CATALOG, max_rank=1, replicates=1, seed=1)
+        run = li.analyze(X, catalog=CATALOG, max_rank=1, replicates=1, seed=1).final
     stale = li.Record(run.diagnostics, settings=dict(run.diagnostics.settings, initialization="random"))
     with pytest.raises(ValueError, match="settings"):
         li.save(li.Record(run, diagnostics=stale), tmp_path / "bad")
@@ -89,7 +89,7 @@ def test_saved_settings_reject_removed_initializer(tmp_path, operation):
 
 
 def test_missing_and_swapped_matrix_references(tmp_path):
-    result = li.discover(X, catalog=CATALOG, max_rank=2, replicates=2, max_iter=1, seed=0)
+    result = li.analyze(X, catalog=CATALOG, max_rank=2, replicates=2, max_iter=1, seed=0).final
     path = li.save(result, tmp_path / "discovery")
     data = json.loads((path / "result.json").read_text())
     chosen = data["ranks"][result.rank - 1]
@@ -104,7 +104,7 @@ def test_missing_and_swapped_matrix_references(tmp_path):
 
 
 def test_conflicting_discovery_views_fail_before_publication(tmp_path):
-    r = li.discover(X, catalog=CATALOG, seed=3, max_rank=2, replicates=2, max_iter=2, detail=True)
+    r = li.analyze(X, catalog=CATALOG, seed=3, max_rank=2, replicates=2, max_iter=2, detail=True).final
     first, second = r.ranks
     partial = li.Record({k: v for k, v in first.items() if k != "fits"})
     altered = li.Record(first.fits[0], W=np.zeros_like(first.W, dtype=int))
@@ -124,7 +124,7 @@ def test_conflicting_discovery_views_fail_before_publication(tmp_path):
 
 
 def test_detail_must_cover_the_same_ranks_and_replicates(tmp_path):
-    r = li.discover(X, catalog=CATALOG, max_rank=2, replicates=2, detail=True, seed=0, max_iter=2)
+    r = li.analyze(X, catalog=CATALOG, max_rank=2, replicates=2, detail=True, seed=0, max_iter=2).final
     path = li.save(r, tmp_path / "details")
     text = (path/"result.json").read_text()
     data = json.loads(text)
@@ -167,7 +167,7 @@ def test_isolated_normalization_and_square_substitution(tmp_path):
 
 
 def test_standalone_evidence_rejects_impossible_total(tmp_path):
-    r = li.discover(X, catalog=CATALOG, seed=0, max_rank=1, replicates=1, max_iter=1)
+    r = li.analyze(X, catalog=CATALOG, seed=0, max_rank=1, replicates=1, max_iter=1).final
     path = li.save(r, tmp_path / "standalone") / "diagnostics.json"
     data = json.loads(path.read_text())
     data["ranks"][0]["replicates"][0]["total_error"] = 1e120
@@ -202,7 +202,7 @@ def test_screen_trace_and_summary_agree(tmp_path):
 
 def test_compact_and_detailed_decisions_are_identical(tmp_path):
     def round_trip(detail):
-        r = li.discover_cohort(X, catalog=CATALOG, max_rank=2, replicates=3, max_iter=2,
+        r = li.analyze(X, screen=True, catalog=CATALOG, max_rank=2, replicates=3, max_iter=2,
                                detail=detail, seed=46)
         return li.load(li.save(r, tmp_path / str(detail)))
     compact, detailed = round_trip(False), round_trip(True)
@@ -212,12 +212,12 @@ def test_compact_and_detailed_decisions_are_identical(tmp_path):
     for a, b in zip(compact.final.ranks, detailed.final.ranks, strict=True):
         assert a.panel == b.panel and a.retained == b.retained
         assert a.replicates == b.replicates
-        np.testing.assert_array_equal(a.channel_loss, b.channel_loss)
+        np.testing.assert_array_equal(a.refit_objectives, b.refit_objectives)
     np.testing.assert_array_equal(compact.final.refit.E, detailed.final.refit.E)
 
 
 def test_replicate_cannot_override_detailed_numerical_fields(tmp_path):
-    r = li.discover(X, catalog=CATALOG, max_rank=1, replicates=1, max_iter=2, seed=42, detail=True)
+    r = li.analyze(X, catalog=CATALOG, max_rank=1, replicates=1, max_iter=2, seed=42, detail=True).final
     path = li.save(r, tmp_path / "details") / "diagnostics.json"
     evidence = json.loads(path.read_text())
     evidence["ranks"][0]["replicates"][0]["sample_errors"] = [-1]

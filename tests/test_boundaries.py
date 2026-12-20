@@ -20,7 +20,7 @@ def test_fractional_totals_before_resampling():
     Y = prepare(X, dict(li.defaults(), normalize=True, burden_multiplier=None), Draw())
     np.testing.assert_array_equal(Y[:, 0], np.array([2, 2, 0, 1, 2, 2, 1]) / 10)
     with pytest.raises(ValueError, match="round to zero"):
-        li.discover(np.array([[.14, .17, .14, .05]]).T, catalog=np.eye(4), replicates=1, max_iter=1)
+        li.analyze(np.array([[.14, .17, .14, .05]]).T, catalog=np.eye(4), replicates=1, max_iter=1)
 
 
 def test_resampling_neighbors_and_screen_denominators(tmp_path):
@@ -45,11 +45,11 @@ def test_unequal_gini_at_rounded_gate():
 def test_silhouettes_and_small_total_warning(tmp_path):
     for value, warning in ((.5, True), (np.nextafter(.5, 1), False)):
         x = np.full((2, 2), value)
-        result = li.discover(x, catalog=CATALOG, seed=0, max_rank=2, replicates=1, max_iter=1,
-                             bootstrap=False, normalize=False, burden_multiplier=None)
+        result = li.analyze(x, catalog=CATALOG, seed=0, max_rank=2, replicates=1, max_iter=1,
+                             bootstrap=False, normalize=False, burden_multiplier=None).final
         if value == .5:
             result = li.load(li.save(result, tmp_path / "equal"))
-            assert li.verify(x, discovery=result).scope == "full"
+            assert li.verify(x, analysis=result).scope == "full"
         assert result.rank == 1 and "stable_ranks" not in result.selection
         for row in result.ranks:
             assert row.mean_silhouette == row.min_silhouette == row.retained_fraction == 1
@@ -64,21 +64,21 @@ def test_gini_decrease_equal_to_boundary_stops_after_first_proposal(tmp_path):
     first = np.array([1]*6 + [50, 3359])
     x = np.stack([first, 3360-first])
     draw = {"bootstrap": [[3255]*8, [105]*8]}
-    run = li.discover_cohort(x, catalog=CATALOG, seed=1, max_rank=1, replicates=1, max_iter=1,
+    run = li.analyze(x, screen=True, catalog=CATALOG, seed=1, max_rank=1, replicates=1, max_iter=1,
                              burden_multiplier=None,
                              draws={"initial": {"fits": {(1, 0): draw}}})
     saved = li.load(li.save(run, tmp_path / "threshold"))
     trace = saved.diagnostics.screen.evidence[0]
     assert trace.tests[1].decrease == .05 and not trace.tests[1].accepted
     assert trace.proposals == (7,) and saved.final.positions == tuple(range(7))
-    assert li.verify_cohort(x, discovery=saved).cleaned.scope == "full"
+    assert li.verify_analysis(x, analysis=saved).cleaned.scope == "full"
 
 
 def test_three_identical_profiles_do_not_change_screen(tmp_path):
     x = np.array([[28, 29, 30, 1], [16, 15, 14, 43]])
     p = np.array([[14, 8], [8, 14]]) / 22
     draw = dict(P=p, U=np.zeros((2, 2)), V=np.zeros((4, 2)))
-    result = li.discover_cohort(x, catalog=CATALOG, seed=0, min_rank=2, max_rank=2, replicates=3,
+    result = li.analyze(x, screen=True, catalog=CATALOG, seed=0, min_rank=2, max_rank=2, replicates=3,
                                 bootstrap=False, min_iter=2, max_iter=3, check_interval=1,
                                 detail=True, draws={"initial": {"fits": {(2, i): draw for i in range(3)}}})
     saved = li.load(li.save(result, tmp_path / "identical"))
@@ -88,25 +88,27 @@ def test_three_identical_profiles_do_not_change_screen(tmp_path):
     np.testing.assert_array_equal(saved.initial.W, p)
     assert saved.initial.H[1, 0] == 0 and saved.cleaned is None
     assert not saved.proposed and not saved.removed
-    assert li.verify_cohort(x, discovery=saved).initial.scope == "full"
+    assert li.verify_analysis(x, analysis=saved).initial.scope == "full"
 
 
 @pytest.mark.parametrize("multiplier", [0., 5.])
 def test_finite_extreme_filter_evidence(multiplier, tmp_path):
     x = np.diag([1e296]*2)
-    run = li.discover(x, catalog=CATALOG, max_rank=1, replicates=2, seed=0, max_iter=1,
-                      bootstrap=False, filter_multiplier=multiplier)
+    run = li.analyze(x, catalog=CATALOG, max_rank=1, replicates=2, seed=0, max_iter=1,
+                      bootstrap=False, filter_multiplier=multiplier).final
     result = li.load(li.save(run, tmp_path / "large"))
     assert result.retained == (0, 1)
     assert result.filter_evidence.mad == 0
     assert np.isfinite(result.filter_evidence.boundary)
-    assert li.verify(x, discovery=result).scope == "full"
+    assert li.verify(x, analysis=result).scope == "full"
 
 
-def test_unrepresentable_held_out_loss_cannot_select_a_rank():
-    with pytest.raises(ArithmeticError, match="initial rank 1: nonfinite training exposure in channel prediction"):
-        li.discover(np.diag([1e308]*2), catalog=CATALOG, max_rank=1, replicates=2,
-                    seed=0, max_iter=1, bootstrap=False)
+def test_penalized_selection_scales_burdens_before_summing():
+    x = np.diag([1e308]*2)
+    run = li.analyze(x, catalog=CATALOG, max_rank=1, replicates=2,
+                     seed=0, max_iter=1, bootstrap=False).final
+    assert run.selection.refit_loss[0] == pytest.approx(sum(run.refit_objectives) / 2)
+    assert np.isfinite(run.selection.scores[0])
 
 
 def test_extreme_projection_stops_before_positive_observation_is_lost():
@@ -140,7 +142,7 @@ def test_last_check_and_detailed_save(tmp_path, interval):
     assert "objective" not in reread
     assert reread.last_checked_objective == expected.last_checked_objective
     assert reread.iterations == 3 and not reread.converged
-    result = li.discover(X, catalog=CATALOG, min_rank=2, max_rank=2, replicates=1, detail=True, **opts)
+    result = li.analyze(X, catalog=CATALOG, min_rank=2, max_rank=2, replicates=1, detail=True, **opts).final
     restored = li.load(li.save(result, tmp_path / "result"))
     assert restored.fits[0].last_checked_objective == result.fits[0].last_checked_objective
     assert restored.settings.check_interval == interval

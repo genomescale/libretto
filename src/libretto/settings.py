@@ -7,12 +7,12 @@ from numbers import Integral, Real
 
 import numpy as np
 
-from .data import Record, validate_seed
+from .data import Record
 from .numerics import SOLVER
 
 MATCH_PENALTY = .01
 REFIT_PENALTY = .001
-CHANNEL_PARTITIONS = 100
+PANEL_PENALTY = .003
 SBS96_CHANNELS = tuple(
     f"{left}[{change}]{right}"
     for change in ("C>A", "C>G", "C>T", "T>A", "T>C", "T>G")
@@ -22,8 +22,7 @@ SBS96_CHANNELS = tuple(
 
 CONVENTIONS = Record(
     generator="NumPy PCG64 SeedSequence",
-    streams=("(0,rank,replicate), (2,rank,replicate,start), "
-             "independent channel_seed for channel partitions, reset per pass"),
+    streams="(0,rank,replicate), (2,rank,replicate,start)",
     sampling="multinomial over positive channels, first maximum moved last",
     ordering=("replicate then component, earliest medoid at ties, "
               "lexicographically first optimal alignment"),
@@ -33,7 +32,7 @@ FIT_DEFAULTS = Record(embedding_dimension=None, max_iter=20000, min_iter=2000,
                       check_interval=10, tolerance=1e-8)
 
 
-def methods(operation, ranks=()):
+def methods(operation, ranks=(), *, screened=False):
     """Identify numerical methods separately from the software that ran them."""
     if operation == "fit":
         return Record(fit="cornet", projection=SOLVER)
@@ -41,25 +40,25 @@ def methods(operation, ranks=()):
         return Record({operation: "sparse_kl"})
     if operation == "screen":
         return Record(screen="gini")
-    if operation not in ("discover", "cohort") or not ranks:
+    if operation not in ("pass", "analyze") or not ranks:
         raise ValueError("expected a discovery operation and tested ranks")
-    used = dict(projection=SOLVER, match="sparse_kl", prediction="em_newton",
-                selection="channel_minimum", refit="sparse_kl")
+    used = dict(projection=SOLVER, match="sparse_kl",
+                selection="fully_penalized", refit="sparse_kl")
     if 1 in ranks:
         used["rank_one"] = "pooled"
     if ranks[-1] > 1:
         used["fit"] = "cornet"
-    if operation == "cohort":
+    if screened:
         used["screen"] = "gini"
     return Record(used)
 
 
 def defaults() -> Record:
-    """Scientific discovery defaults. Cleanup resolves from the channel system."""
+    """Scientific defaults for a fully penalized analysis."""
     return Record(min_rank=1, max_rank=20, replicates=160, starts=4, max_medoids=4, bootstrap=True,
                   normalize=False, burden_multiplier=10., **FIT_DEFAULTS, filter_multiplier=5.,
-                  channel_seed=0, match_penalty=MATCH_PENALTY, refit_penalty=REFIT_PENALTY,
-                  match_cleanup=None)
+                  match_penalty=MATCH_PENALTY, refit_penalty=REFIT_PENALTY,
+                  panel_penalty=PANEL_PENALTY, match_cleanup=False)
 
 
 def penalty_value(value, name):
@@ -123,14 +122,12 @@ def validate_settings(settings: Mapping, n_samples: int, n_channels: int) -> Rec
     if set(settings) != set(defaults()):
         raise ValueError(f"missing or unknown settings: {sorted(set(settings) ^ set(defaults()))}")
     s = dict(settings)
-    s["channel_seed"] = validate_seed(s["channel_seed"])
-    for key in ("match_penalty", "refit_penalty"):
+    for key in ("match_penalty", "refit_penalty", "panel_penalty"):
         s[key] = penalty_value(s[key], key)
-    if s["match_cleanup"] is not None and not isinstance(s["match_cleanup"], (bool, np.bool_)):
-        raise ValueError("match_cleanup must be boolean or None")
+    if not isinstance(s["match_cleanup"], (bool, np.bool_)):
+        raise ValueError("match_cleanup must be boolean")
     s["max_medoids"] = positive_int(s["max_medoids"], "max_medoids", 0)
-    if n_channels < 2:
-        raise ValueError("channel_minimum requires at least two channels")
+    positive_int(n_channels, "n_channels")
     validate_fit_settings(s)
     for key in ("min_rank", "max_rank", "replicates", "starts"):
         s[key] = positive_int(s[key], key)

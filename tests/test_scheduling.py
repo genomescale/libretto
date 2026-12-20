@@ -45,12 +45,12 @@ def test_one_rank_lookahead_reports_earliest_failure(monkeypatch, failure, expec
     monkeypatch.setattr(discovery, "_pooled", lambda x, y, r: fit(x, 1, r))
     monkeypatch.setattr(discovery, "summarize_rank", summarize)
     with pytest.raises(ValueError, match=f"^{expected}$"):
-        discovery.discover(X, workers=2, **OPTIONS)
+        discovery.analyze(X, workers=2, **OPTIONS)
     assert submitted == [(1, 0), (1, 1), (2, 0), (2, 1)]
 
 
 def test_seeded_replay_when_later_rank_finishes_first(monkeypatch):
-    serial = discovery.discover(X, workers=1, **OPTIONS)
+    serial = discovery.analyze(X, workers=1, **OPTIONS).final
     run_fit = discovery.run_fit
     last_fit = Event()
 
@@ -63,12 +63,12 @@ def test_seeded_replay_when_later_rank_finishes_first(monkeypatch):
         return result
 
     monkeypatch.setattr(discovery, "run_fit", fit)
-    parallel = discovery.discover(X, workers=2, **OPTIONS)
+    parallel = discovery.analyze(X, workers=2, **OPTIONS).final
     assert serial.selection == parallel.selection
     assert serial.warnings == parallel.warnings
     for a, b in zip(serial.ranks, parallel.ranks, strict=True):
         assert a.retained == b.retained and a.groups == b.groups
-        for key in ("W", "H", "sample_errors", "supports", "silhouettes", "channel_loss"):
+        for key in ("W", "H", "sample_errors", "supports", "silhouettes", "refit_objectives"):
             np.testing.assert_equal(a[key], b[key])
         for left, right in zip(a.fits, b.fits, strict=True):
             np.testing.assert_equal(dict(left), dict(right))

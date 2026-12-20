@@ -37,22 +37,23 @@ def _pass_tables(r, path, prefix):
         return
     _catalog_tables(r.match, path, prefix)
     _catalog_tables(r.refit, path, prefix, positions=d.positions)
-    write_table(path / (prefix + "channel_loss.tsv"), (row.channel_loss for row in r.ranks),
+    write_table(path / (prefix + "refit_objectives.tsv"), (row.refit_objectives for row in r.ranks),
                 r.selection.tested_ranks, r.specimens, axis="Rank", col_named=d.col_named, positions=d.positions)
     header = ["Rank", "Selected", "Retained_Replicates", "Converged_Retained_Replicates", "Restart_Medoids",
-              "Channel_Deviance", "Panel_Size"]
+              "Panel_Size", "Refit_Loss", "Panel_Cost", "Penalized_Score"]
     rows = ([row.rank, row.rank == r.rank, len(row.retained), row.retained_converged,
-             len(row.restart_medoids), loss, len(row.panel)]
-            for row, loss in zip(r.ranks, r.selection.channel_deviance, strict=True))
+             len(row.restart_medoids), len(row.panel), loss, cost, score]
+            for row, loss, cost, score in zip(r.ranks, r.selection.refit_loss, r.selection.panel_cost,
+                                               r.selection.scores, strict=True))
     _tsv(path / (prefix + "rank_selection.tsv"), header, rows)
 
 
 def summaries(result, path, prefix):
-    if result.operation == "cohort":
+    if result.operation == "analyze":
         _pass_tables(result.initial, path, prefix + "initial_")
         if result.cleaned:
             _pass_tables(result.cleaned, path, prefix + "cleaned_")
-    elif result.operation in ("discover", "fit"):
+    elif result.operation in ("pass", "fit"):
         _pass_tables(result, path, prefix)
     elif result.operation in ("match", "refit"):
         _catalog_tables(result, path, prefix)

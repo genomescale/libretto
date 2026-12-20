@@ -1,4 +1,4 @@
-"""Discover, screen, match and refit mutational signatures."""
+"""Learn mutational signatures and estimate named exposures in a single analysis."""
 import argparse
 import csv
 import json
@@ -10,10 +10,9 @@ import time
 import warnings
 
 from .inputs import align_catalog, load_counts
-from .settings import CHANNEL_PARTITIONS
 from .storage import _publish, check_destination, encode, read_catalog, read_json, write_json
 from .tables import specimen_tables
-from . import (__version__, defaults, discover, discover_cohort, fingerprint, fit, load, match,
+from . import (__version__, analyze, defaults, fingerprint, fit, load, match,
                read_matrix, refit, screen)
 
 
@@ -45,8 +44,7 @@ def parser():
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("defaults", allow_abbrev=False, help="print scientific settings as JSON")
     operations = {
-        "cohort": "Discover signatures, screen specimens and repeat discovery if needed.",
-        "discover": "Run one discovery pass across candidate ranks.",
+        "analyze": "Learn profiles, select the penalized panel and estimate named exposures.",
         "match": "Match de novo profiles to a reference catalog using sparse KL.",
         "refit": "Fit catalog exposures to counts or a single GRITIC mutation table.",
         "screen": "Propose specimen exclusions from counts and de novo exposures.",
@@ -72,7 +70,7 @@ def parser():
         if cmd != "match":
             source.add_argument("--counts", required=cmd not in ("fit", "refit"),
                                 help="labeled channel-by-specimen count table (TSV or CSV, optionally gzip)")
-        if cmd in ("discover", "cohort", "match", "refit"):
+        if cmd in ("analyze", "match", "refit"):
             p.add_argument("--catalog", required=True,
                            help="labeled channel-by-signature table (TSV or CSV, optionally gzip)")
         if cmd in ("match", "refit"):
@@ -113,15 +111,20 @@ def parser():
         }.items():
             p.add_argument("--" + name.replace("_", "-"), type=int,
                            help=f"{explanation} (default {scientific[name]})")
-        p.add_argument("--channel-seed", type=int,
-                       help=f"seed for the {CHANNEL_PARTITIONS} held-out channel partitions")
+        p.add_argument("--screen", action=argparse.BooleanOptionalAction,
+                       help="apply the Gini screen and repeat on survivors if needed")
         for name in ("bootstrap", "normalize", "match-cleanup"):
             p.add_argument("--" + name, action=argparse.BooleanOptionalAction)
         p.add_argument("--filter-multiplier", type=float,
                        help=f"maximum MADs above median reconstruction error (default {scientific.filter_multiplier})")
         p.add_argument("--burden-multiplier", type=lambda s: None if s == "none" else float(s))
-        for name in ("match-penalty", "refit-penalty"):
-            p.add_argument("--" + name, type=float)
+        for name, unit in {
+            "match-penalty": "active reference in a profile",
+            "refit-penalty": "active reference in a specimen",
+            "panel-penalty": "eligible reference in the cohort",
+        }.items():
+            p.add_argument("--" + name, type=float,
+                           help=f"positive charge per {unit} (default {scientific[name.replace('-', '_')]})")
     return root
 
 
@@ -194,8 +197,7 @@ def _run(command, args, notices):
     elif command == "screen":
         result = screen(counts, read_matrix(args["exposures"]))
     else:
-        func = discover if command == "discover" else discover_cohort
-        result = func(counts, catalog=catalog, **(config | args))
+        result = analyze(counts, catalog=catalog, **(config | args))
 
     label = sample or label
     prefix = f"{label}_" if label else ""
@@ -205,7 +207,7 @@ def _run(command, args, notices):
             specimen_tables(stage, counts, catalog, result, catalog_name, catalog_path.resolve(),
                             catalog_digest, notices)
         if diagnostics:
-            run = result.final if command == "cohort" else result
+            run = result.final if command == "analyze" else result
             summary = dict(tool=__package__, version=__version__, operation=command,
                            methods=encode(result.diagnostics.methods),
                            inputs=files, warnings=[*notices, *encode(result.warnings)],

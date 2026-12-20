@@ -28,7 +28,7 @@ def _catalog_payload(r):
 
 
 def pack_evidence(d):
-    if d["operation"] == "cohort":
+    if d["operation"] == "analyze":
         for part in (d["initial"], d["cleaned"]):
             if part is not None:
                 if part["history"] != d["history"] or part.pop("settings") != d["settings"]:
@@ -38,7 +38,7 @@ def pack_evidence(d):
 
 def _evidence(d):
     """Check only facts available in standalone diagnostics."""
-    if d.operation in ("cohort", "discover"):
+    if d.operation in ("analyze", "pass"):
         _passes(d)
     elif d.operation in ("match", "refit"):
         _check_catalog(d)
@@ -76,7 +76,7 @@ def _evidence(d):
 
 
 def read_evidence(d):
-    if d.operation == "cohort":
+    if d.operation == "analyze":
         if (d.cleaned is not None) != d.history.has_cleaned:
             raise ValueError("missing cohort pass")
         passes = {}
@@ -90,7 +90,7 @@ def read_evidence(d):
                 passes[name] = Record(part, settings=d.settings, history=d.history)
         d = Record(d, **passes)
     _evidence(d)
-    if d.operation == "cohort":
+    if d.operation == "analyze":
         _check_screen(d, None)
     return d
 
@@ -212,9 +212,9 @@ def payload(r):
     if d.operation in ("match", "refit"):
         _check_weights(r, d)
         return _catalog_payload(r)
-    if r.operation == "cohort":
+    if r.operation == "analyze":
         _require((r.cleaned is None) == (d.cleaned is None), "inconsistent cleaned pass")
-        _require(r.removed == d.history.removed and r.proposed == d.screen.proposed,
+        _require(r.removed == d.history.removed and r.proposed == (d.screen.proposed if d.screen else ()),
                  "cohort removals or proposals")
         _same(r, d, ("seed", "warnings"))
         final = r.cleaned or r.initial
@@ -227,7 +227,7 @@ def payload(r):
         with _at("cleaned pass"):
             cleaned = _pass_payload(r.cleaned, d.cleaned, detail) if r.cleaned else None
         return dict(initial=initial, cleaned=cleaned)
-    if r.operation == "discover":
+    if r.operation == "pass":
         with _at(f"{d.pass_name} pass"):
             return _pass_payload(r, d, "fits" in r)
     if r.operation == "fit":
@@ -281,7 +281,7 @@ def restore(state, d):
         result = _restore_catalog(state, d)
         _check_weights(result, d)
         return result
-    if d.operation == "cohort":
+    if d.operation == "analyze":
         _fields(state, {"initial", "cleaned"})
         if (state.cleaned is None) != (d.cleaned is None):
             raise ValueError("cohort results disagree with recorded passes")
@@ -291,10 +291,10 @@ def restore(state, d):
         with _at("cleaned pass"):
             cleaned = _restore_pass(state.cleaned, d.cleaned, detail) if d.cleaned else None
         _check_screen(d, initial.H)
-        return Record(operation="cohort", initial=initial, cleaned=cleaned, final=cleaned or initial,
-                      proposed=d.screen.proposed, removed=d.history.removed, seed=d.seed,
+        return Record(operation="analyze", initial=initial, cleaned=cleaned, final=cleaned or initial,
+                      proposed=(d.screen.proposed if d.screen else ()), removed=d.history.removed, seed=d.seed,
                       warnings=d.warnings, diagnostics=d)
-    if d.operation == "discover":
+    if d.operation == "pass":
         with _at(f"{d.pass_name} pass"):
             return _restore_pass(state, d, "fits" in state.ranks[0])
     if d.operation == "screen":

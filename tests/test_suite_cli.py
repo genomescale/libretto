@@ -18,22 +18,22 @@ def run(command, out, *args):
     return li.load(out)
 
 
-@pytest.mark.parametrize("command", ["discover", "cohort", "fit", "screen", "refit"])
+@pytest.mark.parametrize("command", ["analyze", "fit", "screen", "refit"])
 def test_cli_preserves_specimens_with_suffix_like_names(tmp_path, command):
     x, c = tmp_path / "X.tsv", tmp_path / "catalog.tsv"
     x.write_text("Type\tA\tA_CI_Low\tA_CI_High\na\t7\t4\t2\nb\t2\t1\t8\n")
     c.write_text("Type\tB\tC\na\t1\t0\nb\t0\t1\n")
     args = ["--counts", x]
-    if command in ("discover", "cohort", "refit"):
+    if command in ("analyze", "refit"):
         args.extend(["--catalog", c])
-    if command in ("discover", "cohort"):
+    if command == "analyze":
         args.extend(["--max-rank", 1, "--replicates", 1, "--seed", 42])
     elif command == "fit":
         args.extend(["--rank", 1, "--prepared", x, "--max-iter", 2, "--seed", 42])
     elif command == "screen":
         args.extend(["--exposures", x])
     result = run(command, tmp_path / "all", *args)
-    if command == "cohort":
+    if command == "analyze":
         result = result.initial
     names = ("A", "A_CI_Low", "A_CI_High")
     if command == "refit":
@@ -80,7 +80,7 @@ def test_standalone_cli_and_messages(tmp_path, capsys):
     x.write_text("MutationType,A,B\na,75,25\nb,25,75\n")
     c.write_text("Type\tSBS1\tSBS5\nb\t0.2\t0.8\na\t0.8\t0.2\n")
     dest = tmp_path / "result"
-    result = run("cohort", dest, "--counts", x, "--catalog", c, "--cohort-id", "Lung",
+    result = run("analyze", dest, "--screen", "--counts", x, "--catalog", c, "--cohort-id", "Lung",
                  "--seed", "123", "--replicates", "2", "--max-iter", "5", "--details")
     log = capsys.readouterr()
     assert log.out == f"Libretto wrote results for Lung to {dest}\n"
@@ -90,12 +90,12 @@ def test_standalone_cli_and_messages(tmp_path, capsys):
     report = json.loads((dest / "Lung_libretto_diagnostics.json").read_text())
     assert report["seed"] == 123 and report["rank"] == result.final.rank
     assert report["settings"] == dict(result.final.settings)
-    assert result.final.selection.rule == "channel_minimum"
+    assert result.final.selection.rule == "fully_penalized"
     with (dest / "Lung_initial_rank_selection.tsv").open() as f:
         scores = list(csv.DictReader(f, delimiter="\t"))
     assert [int(r["Rank"]) for r in scores if r["Selected"] == "True"] == [result.initial.rank]
-    np.testing.assert_array_equal([float(r["Channel_Deviance"]) for r in scores],
-                                  result.initial.selection.channel_deviance)
+    np.testing.assert_array_equal([float(r["Penalized_Score"]) for r in scores],
+                                  result.initial.selection.scores)
     assert li.read_matrix(dest / "Lung_initial_profiles.tsv").rows == ("a", "b")
 
 

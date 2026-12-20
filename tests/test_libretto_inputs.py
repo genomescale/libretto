@@ -41,7 +41,7 @@ def test_labelled_tables_require_explicit_axes(index):
     with pytest.raises(ValueError, match="Matrix"):
         libretto.refit(x, table)
     with pytest.raises(ValueError, match="Matrix"):
-        libretto.discover(x, catalog=table, max_rank=1, replicates=1, seed=42)
+        libretto.analyze(x, catalog=table, max_rank=1, replicates=1, seed=42)
 
     counts = Matrix(x, rows=("a", "b"))
     if index == counts.rows:
@@ -70,7 +70,7 @@ def test_library_versions_are_reused_but_mappings_are_private(monkeypatch):
 
 
 def test_standalone_evidence_shares_cohort_history_and_checks_producer(tmp_path):
-    result = libretto.discover_cohort([[6, 2], [2, 6]], catalog=[[.8, .2], [.2, .8]],
+    result = libretto.analyze([[6, 2], [2, 6]], screen=True, catalog=[[.8, .2], [.2, .8]],
                                       max_rank=1, replicates=1, max_iter=1, seed=0)
     path = libretto.save(result, tmp_path / "cohort") / "diagnostics.json"
     evidence = json.loads(path.read_text())

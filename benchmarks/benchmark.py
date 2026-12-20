@@ -25,13 +25,13 @@ def problem(samples, rank):
 
 
 def check_repeat(baseline, result):
-    """Check the same bootstrap decisions, profiles, predictions and exposures."""
+    """Check the same bootstrap decisions, profiles, scores and exposures."""
     import numpy as np
 
     for name in ("retained", "restart_medoids", "groups", "panel"):
         if baseline[name] != result[name]:
             raise AssertionError(f"{name} changed across runs")
-    for name in ("W", "H", "sample_errors", "supports", "silhouettes", "channel_loss"):
+    for name in ("W", "H", "sample_errors", "supports", "silhouettes", "refit_objectives"):
         np.testing.assert_array_equal(baseline[name], result[name])
     np.testing.assert_array_equal(baseline.match.B, result.match.B)
     np.testing.assert_array_equal(baseline.refit.E, result.refit.E)
@@ -43,16 +43,16 @@ def benchmark(args):
     import numpy as np
     import scipy
 
-    from libretto.discovery import discover
+    from libretto.discovery import analyze
 
     counts, catalog, _ = problem(args.samples, args.rank)
 
     def run(workers):
         start = time.perf_counter()
-        result = discover(counts, catalog=catalog, min_rank=args.rank, max_rank=args.rank,
+        result = analyze(counts, catalog=catalog, min_rank=args.rank, max_rank=args.rank,
                           replicates=args.replicates, seed=903, workers=workers,
                           min_iter=args.iterations, max_iter=args.iterations)
-        return result, time.perf_counter() - start
+        return result.final, time.perf_counter() - start
 
     timings = []
     with install_timer("numba:compile", timings.append):
@@ -69,7 +69,7 @@ def benchmark(args):
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return dict(config=vars(args), platform=platform.platform(), python=platform.python_version(),
                 numpy=np.__version__, scipy=scipy.__version__, numba=numba.__version__,
-                channel_partitions=baseline.selection.channel_partitions,
+                panel_penalty=baseline.settings.panel_penalty,
                 panel_size=len(baseline.panel),
                 cold_seconds=cold, jit_seconds=math.fsum(timings), warm_seconds=warm,
                 speedup={n: warm["1"] / t for n, t in warm.items()},

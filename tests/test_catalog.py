@@ -5,7 +5,6 @@ from threadpoolctl import threadpool_limits
 
 import libretto as li
 from libretto import catalog
-from libretto._prediction import scorer
 from libretto.discovery import _stream
 from libretto.optimizer import prepare, run_fit
 from libretto.selection import restart_medoids, retain
@@ -22,7 +21,7 @@ OPTS = dict(seed=46, replicates=12, max_rank=3, max_iter=8, min_iter=2,
 
 @pytest.fixture(scope="module")
 def serial():
-    return li.discover(X, catalog=C, **OPTS)
+    return li.analyze(X, catalog=C, **OPTS).final
 
 
 def test_discovery_and_standalone_defaults():
@@ -43,8 +42,8 @@ def test_tied_ordinary_starts_keep_first_fit(monkeypatch, tmp_path, dimension):
         return trial
 
     monkeypatch.setattr("libretto.discovery.run_fit", tied)
-    result = li.discover(X, catalog=C, seed=46, min_rank=2, max_rank=2, starts=2, replicates=1,
-                         max_medoids=0, detail=True, max_iter=2, embedding_dimension=dimension)
+    result = li.analyze(X, catalog=C, seed=46, min_rank=2, max_rank=2, starts=2, replicates=1,
+                         max_medoids=0, detail=True, max_iter=2, embedding_dimension=dimension).final
     first, second = trials
     assert not np.array_equal(first, second)
     restored = li.load(li.save(result, tmp_path / "tied"))
@@ -90,17 +89,15 @@ def test_frozen_sources_and_shared_resamples(serial):
             assert fit.last_checked_objective == winner["last_checked_objective"]
 
 
-def test_channel_minimum_full_consensus_and_round_trip(serial, tmp_path):
-    result = li.discover(X, catalog=C, workers=2, **OPTS)
+def test_fully_penalized_full_consensus_and_round_trip(serial, tmp_path):
+    result = li.analyze(X, catalog=C, workers=2, **OPTS).final
     run = li.load(li.save(result, tmp_path / "run"))
-    assert li.verify(X, discovery=run).rank == serial.rank == 2
-    assert run.selection.rule == "channel_minimum"
+    assert li.verify(X, analysis=run).rank == serial.rank == 2
+    assert run.selection.rule == "fully_penalized"
     assert not run.ranks[0].restart_medoids
     assert all(f.iterations == 0 and not f.start_objectives and "U" not in f
                for f in run.ranks[0].fits)
     assert not {"adjacent", "consistent_ranks", "fallback"}.intersection(run.selection)
-    assert run.selection.channel_partitions == 100
-    predict = scorer(li.Matrix(X), C, run.settings.channel_seed)
     losses = []
     for row, single in zip(run.ranks, serial.ranks, strict=True):
         assert row.retained == single.retained and row.restart_medoids == single.restart_medoids
@@ -110,10 +107,10 @@ def test_channel_minimum_full_consensus_and_round_trip(serial, tmp_path):
         np.testing.assert_array_equal(row.supports, np.full(row.rank, len(row.retained)))
         matched = li.match(row.W, C)
         assert row.panel == matched.panel
-        loss = predict(matched.panel)
-        np.testing.assert_array_equal(row.channel_loss, loss)
-        losses.append(loss.mean())
-    np.testing.assert_array_equal(run.selection.channel_deviance, losses)
+        loss = np.array([f.objective for f in li.refit(X, C, panel=matched.panel).fits])
+        np.testing.assert_array_equal(row.refit_objectives, loss)
+        losses.append(np.average(loss, weights=X.sum(0)) + .003 * len(matched.panel))
+    np.testing.assert_allclose(run.selection.scores, losses, rtol=1e-14)
     assert losses[0] > losses[1] == losses[2]
     assert run.refit.panel == run.match.panel == run.panel == C.cols
     np.testing.assert_array_equal(run.match.B, li.match(run.W, C).B)
@@ -127,15 +124,15 @@ def test_reject_inconsistent_evidence(serial, tmp_path):
         bad = li.Record({k: v for k, v in d.items() if k != missing})
         with pytest.raises(ValueError, match="catalog evidence"):
             li.verify(X, W=serial.W, diagnostics=bad)
-    bad = li.Record(d, selection=li.Record(d.selection, channel_partitions=20))
-    with pytest.raises(ValueError, match="selection decision differs for channel_partitions"):
+    bad = li.Record(d, selection=li.Record(d.selection, panel_cost=20))
+    with pytest.raises(ValueError, match="selection decision differs for panel_cost"):
         li.verify(X, W=serial.W, diagnostics=bad)
-    bad = li.Record(d, selection={k: v for k, v in d.selection.items() if k != "channel_partitions"})
-    with pytest.raises(ValueError, match="missing selection decision field channel_partitions"):
+    bad = li.Record(d, selection={k: v for k, v in d.selection.items() if k != "panel_cost"})
+    with pytest.raises(ValueError, match="missing selection decision field panel_cost"):
         li.verify(X, W=serial.W, diagnostics=bad)
     row, a, b = d.ranks
     for change in [dict(restart_medoids=()), dict(panel=("unknown",)),
-                   dict(channel_loss=-a.channel_loss),
+                   dict(refit_objectives=-np.asarray(a.refit_objectives)),
                    dict(replicates=[li.Record(a.replicates[0], start_objectives=()),
                                     *a.replicates[1:]])]:
         bad = li.Record(d, ranks=(row, li.Record(a, **change), b))
@@ -153,12 +150,12 @@ def test_sbs_cleanup_keeps_raw_solution(tmp_path):
     catalog[:, 0] *= .02
     catalog[0, 0] += .98
     profiles = catalog @ [[.9], [.1]]
-    result = li.match(profiles, catalog)
+    result = li.match(profiles, catalog, cleanup=True)
     assert result.cleanup and result.panel == (0,)
     np.testing.assert_allclose(result.raw_B[:, 0], [.9, .1], atol=1e-7)
     np.testing.assert_array_equal(result.B[:, 0], [1., 0.])
     assert result.fits[0].removed == (1,) and result.fits[0].final_kl > result.fits[0].kl
-    raw = li.match(profiles, catalog, cleanup=False)
+    raw = li.match(profiles, catalog)
     assert raw.panel == (0, 1)
     np.testing.assert_array_equal(raw.B, result.raw_B)
     saved = li.load(li.save(result, tmp_path / "match"))
@@ -169,7 +166,7 @@ def test_sbs_cleanup_keeps_raw_solution(tmp_path):
 def test_cleanup_exempts_the_sole_reference(tmp_path):
     c = np.full((96, 1), .0095)
     c[0] = .0975
-    result = li.match(np.eye(96, 1), c)
+    result = li.match(np.eye(96, 1), c, cleanup=True)
     restored = li.load(li.save(result, tmp_path / "sole"))
     assert restored.cleanup and restored.fits[0].removed == ()
     np.testing.assert_array_equal(restored.B, [[1.]])
@@ -214,7 +211,7 @@ def test_cleanup_removes_two_signatures_before_one_unpenalized_refit(monkeypatch
         return solve(basis, target, penalty)
 
     monkeypatch.setattr(catalog, "solve", track)
-    result = li.match(p[:, None], c)
+    result = li.match(p[:, None], c, cleanup=True)
     assert calls == [(3, .01), (1, 0.)]
     saved = li.load(li.save(result, tmp_path / "cleaned"))
     fit, = saved.fits
@@ -229,7 +226,7 @@ def test_unresolved_cleanup_reloads_without_a_final_loss(tmp_path):
     c = np.full((96, 2), 1 / 96)
     c[:, 0] = np.eye(96)[0]
     # Removal of the diffuse second column leaves occupied channels uncovered.
-    result = li.match(np.column_stack((c[:, 0], c @ [.8, .2])), c)
+    result = li.match(np.column_stack((c[:, 0], c @ [.8, .2])), c, cleanup=True)
     saved = li.load(li.save(result, tmp_path / "unresolved"))
     assert saved.panel == (0,) and saved.fits[1].removed == (1,)
     assert saved.fits[1].final_kl is None and saved.warnings
@@ -290,30 +287,28 @@ def test_refit_zero_specimen_and_restricted_panel(tmp_path):
 ])
 def test_catalog_preflight(change):
     with pytest.raises(ValueError):
-        li.discover(X, catalog=C, **(OPTS | change))
+        li.analyze(X, catalog=C, **(OPTS | change))
 
 
-@pytest.mark.parametrize("discover", [li.discover, li.discover_cohort])
-def test_discovery_requires_a_catalog_even_at_a_fixed_rank(discover):
+def test_discovery_requires_a_catalog_even_at_a_fixed_rank():
     with pytest.raises(TypeError, match="catalog"):
-        discover(X, min_rank=1, max_rank=1)
+        li.analyze(X, min_rank=1, max_rank=1)
     with pytest.raises(ValueError, match="requires a catalog"):
-        discover(X, catalog=None, min_rank=1, max_rank=1)
-    with pytest.raises(ValueError, match="at least two channels"):
-        discover([[2, 3]], catalog=[[1]])
+        li.analyze(X, catalog=None, min_rank=1, max_rank=1)
+    assert li.analyze([[2, 3]], catalog=[[1]], replicates=1, max_rank=1).final.panel == (0,)
 
 
-def test_isolated_fit_has_no_channel_prediction_requirements():
+def test_isolated_fit_accepts_a_single_channel():
     fit = li.fit([[2, 3]], rank=1, seed=1, max_iter=1)
     np.testing.assert_array_equal(fit.W, [[1.]])
 
 
 @pytest.mark.parametrize("dimension", [None, 1, 4])
 def test_embedding_dimension_follows_rank_or_stays_fixed_across_ranks(dimension, tmp_path):
-    run = li.discover(X, catalog=C, min_rank=2, max_rank=3, seed=46, replicates=2,
-                      starts=2, max_iter=2, detail=True, embedding_dimension=dimension)
+    run = li.analyze(X, catalog=C, min_rank=2, max_rank=3, seed=46, replicates=2,
+                      starts=2, max_iter=2, detail=True, embedding_dimension=dimension).final
     run = li.load(li.save(run, tmp_path / "dimensions"))
-    li.verify(X, discovery=run)
+    li.verify(X, analysis=run)
     assert run.settings.embedding_dimension == dimension
     for row in run.ranks:
         d = row.rank if dimension is None else dimension
@@ -328,7 +323,7 @@ def test_axis_mismatch():
     reversed_rows = li.Matrix(C.values[::-1], rows=x.rows[::-1])
     for catalog in [C, reversed_rows]:
         with pytest.raises(ValueError, match="channel identities"):
-            li.discover(x, catalog=catalog, **OPTS)
+            li.analyze(x, catalog=catalog, **OPTS)
     with pytest.raises(ValueError, match="channel systems"):
         li.match(li.Matrix(X, channel_system="alpha"), li.Matrix(C.values, channel_system="beta"))
 
@@ -338,6 +333,6 @@ def test_discovery_checks_all_channel_support_before_bootstrapping(monkeypatch):
     x = li.Matrix([[8], [0]], ["a", "b"])
     catalog = li.Matrix([[1], [0]], ["a", "b"])
     with pytest.raises(ValueError, match=r"without support .b."):
-        li.discover_cohort(x, catalog=catalog)
+        li.analyze(x, screen=True, catalog=catalog)
     # A direct refit only needs to cover occupied channels.
     assert li.refit(x, catalog).E[0, 0] == 8

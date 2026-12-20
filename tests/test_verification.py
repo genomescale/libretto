@@ -6,7 +6,7 @@ import libretto as li
 
 X = np.array([[3, 1, 3, 3], [1, 3, 1, 1]])
 # K=1 initially matches the almost-flat reference. The two other references
-# jointly predict the withheld channels better. Both cleaned panels then tie.
+# give a lower penalized score. Both cleaned panels then tie.
 CATALOG = np.array([[.435, .75, .25], [.565, .25, .75]])
 KEEP = (0, 2, 3)
 ROOT = 2**63 + 1
@@ -29,7 +29,7 @@ def experiment(x=X, *, last=False, change_cleaned=False):
                 if rank > 1:
                     fits[rank, r].update(P=P, U=np.zeros((rank, rank)), V=np.zeros((n, rank)))
         draws[name] = dict(fits=fits)
-    return li.discover_cohort(X[:, [0, 2, 3, 1]] if last else x, catalog=CATALOG,
+    return li.analyze(X[:, [0, 2, 3, 1]] if last else x, screen=True, catalog=CATALOG,
                               draws=draws, seed=ROOT, starts=1, max_medoids=0,
                               max_rank=2, replicates=2, min_iter=2, max_iter=3, check_interval=1)
 
@@ -50,43 +50,45 @@ def test_specification_two_pass(run, tmp_path):
                    for f in rank.replicates)
         assert all(rank.retained == (0, 1) for rank in observed.ranks)
     assert tuple(row.panel for row in d.initial.ranks) == ((0,), (1, 2))
-    np.testing.assert_allclose(d.initial.selection.channel_deviance, [5.7213959416, 5.6411774979])
-    np.testing.assert_allclose(d.cleaned.selection.channel_deviance, [0., 0.], atol=1e-14)
+    def kl(p):
+        return p * np.log(p / .435) + (1 - p) * np.log((1 - p) / .565)
+    np.testing.assert_allclose(d.initial.selection.scores, [.004 + (3 * kl(.75) + kl(.25)) / 4, .007])
+    np.testing.assert_allclose(d.cleaned.selection.scores, [.004, .004], atol=1e-14)
     np.testing.assert_allclose(result.initial.H, np.array([[66, 2, 66, 66], [2, 66, 2, 2]])/17)
     np.testing.assert_array_equal(result.initial.refit.E, [[0, 0, 0, 0], [4, 0, 4, 4], [0, 4, 0, 0]])
     np.testing.assert_allclose(result.cleaned.W, [[.75], [.25]])
     np.testing.assert_allclose(result.cleaned.H, [[4, 4, 4]])
-    both = li.verify_cohort(X, discovery=result)
+    both = li.verify_analysis(X, analysis=result)
     assert both.initial.seed == both.cleaned.seed == ROOT
     assert both.initial.scope == both.cleaned.scope == "full"
     assert both.initial.checked == both.cleaned.checked == ("X", "W", "H")
     assert both.cleaned.history.experiment_id == run.diagnostics.history.experiment_id
     assert li.verify(X, diagnostics=d, W=result.final.W, pass_name="cleaned").rank == 1
     with pytest.raises(ValueError, match="pass_name"):
-        li.verify(X, discovery=result)
+        li.verify(X, analysis=result)
 
 
 def test_mad_and_single_rank_selection():
     data = np.array([[6, 2], [2, 6]])
     samples = [data, [[6, 4], [2, 4]], [[7, 7], [1, 1]]]
     fits = {(1, i): dict(bootstrap=s) for i, s in enumerate(samples)}
-    r = li.discover(data, catalog=[[.8, .2], [.2, .8]], max_rank=1,
-                    replicates=3, seed=0, max_iter=3, min_iter=2, check_interval=1, draws={"fits": fits})
-    assert li.verify(data, discovery=r).rank == 1
+    r = li.analyze(data, catalog=[[.8, .2], [.2, .8]], max_rank=1,
+                    replicates=3, seed=0, max_iter=3, min_iter=2, check_interval=1, draws={"initial": {"fits": fits}}).final
+    assert li.verify(data, analysis=r).rank == 1
     d = r.diagnostics
     bad = li.Record(d, settings=li.Record(d.settings, filter_multiplier=100))
     with pytest.raises(ValueError, match="filter|retained"):
         li.verify(data, W=r.W, diagnostics=bad)
-    for change in (dict(rule="unknown"), dict(channel_deviance=(0.,)), dict(boundary="upper")):
+    for change in (dict(rule="unknown"), dict(scores=(0.,)), dict(boundary="upper")):
         bad = li.Record(d, selection=li.Record(d.selection, **change))
         with pytest.raises(ValueError, match="selection"):
             li.verify(data, W=r.W, diagnostics=bad)
 
 
 def test_filter_evidence():
-    r = li.discover(X, catalog=CATALOG, seed=1, max_rank=1, max_iter=3, replicates=3)
+    r = li.analyze(X, catalog=CATALOG, seed=1, max_rank=1, max_iter=3, replicates=3).final
     d, row = r.diagnostics, r.diagnostics.ranks[0]
-    assert li.verify(X, discovery=r).rank == 1
+    assert li.verify(X, analysis=r).rank == 1
     for changed in (li.Record(row, retained=tuple(reversed(row.retained))),
                     li.Record({k: v for k, v in row.items() if k != "filter_evidence"}),
                     li.Record(row, filter_evidence=li.Record(row.filter_evidence, applied="yes"))):
@@ -98,7 +100,7 @@ def test_filter_evidence():
     dict(silhouettes=[np.nan, 1.]), dict(groups=((0, 1), (1, 2))),
     dict(supports=[3, 1]), dict(pooled_silhouette=.5), dict(mean_silhouette=.4),
     dict(min_silhouette=.2), dict(retained_fraction=.3),
-    dict(channel_loss=[1.]), dict(channel_loss=[0., 0., 0., 0.]), dict(retained_converged=1),
+    dict(refit_objectives=[1.]), dict(refit_objectives=[0., 0., 0., 0.]), dict(retained_converged=1),
     dict(embedding_dimension=5), dict(retained=[0]), dict(converged=1),
 ])
 def test_rank_evidence(run, change):
@@ -125,7 +127,7 @@ def test_stopping_and_alignment_evidence(run):
 def test_selection_summary(run):
     d = run.initial.diagnostics
     for change in (dict(specimen_limit=True),
-                   dict(channel_deviance=(0., 1.)), dict(channel_partitions=1),
+                   dict(scores=(0., 1.)), dict(panel_cost=(0., 0.)),
                    dict(selected_rank=1), dict(rule="unknown")):
         bad = li.Record(d, selection=li.Record(d.selection, **change))
         with pytest.raises(ValueError):
@@ -138,7 +140,7 @@ def test_verify_every_supplied_pass(run):
         other = "cleaned" if which == "initial" else "initial"
         swapped = li.Record(run[which], H=run[which].H + 1)
         with pytest.raises(ValueError, match="exposures"):
-            li.verify(X, discovery=li.Record(run, **{which: swapped}), pass_name=other)
+            li.verify(X, analysis=li.Record(run, **{which: swapped}), pass_name=other)
         totals = [5]*len(d[which].specimens)
         bad_burdens = li.Record(d[which], burdens=totals, refit=li.Record(d[which].refit, totals=totals))
         with pytest.raises(ValueError, match="burden"):
@@ -146,9 +148,9 @@ def test_verify_every_supplied_pass(run):
                       pass_name=other)
         bad = li.Record(run[which], diagnostics=li.Record(d[which], ranks=()))
         with pytest.raises(ValueError, match="grid"):
-            li.verify(X, discovery=li.Record(run, **{which: bad}), pass_name=other)
+            li.verify(X, analysis=li.Record(run, **{which: bad}), pass_name=other)
     with pytest.raises(ValueError, match="pass"):
-        li.verify_cohort(X, discovery=li.Record(run, final=run.initial))
+        li.verify_analysis(X, analysis=li.Record(run, final=run.initial))
 
 
 def test_cleaned_pass_requires_the_same_catalog(run):
@@ -197,7 +199,7 @@ def test_screen_trace_against_exposures(run):
     changed = li.Record(d.screen, evidence=(li.Record(a, initial_gini=.5), b))
     bad = li.Record(run, diagnostics=li.Record(d, screen=changed))
     with pytest.raises(ValueError, match="screen"):
-        li.verify(X, discovery=bad, pass_name="cleaned")
+        li.verify(X, analysis=bad, pass_name="cleaned")
 
 
 def test_standalone_cleaned_history(run):
@@ -225,7 +227,7 @@ def test_positions_across_population_changes(cols, tmp_path):
     assert h.positions == survivors and h.cols == result.final.specimens
     d = li.load_diagnostics(out/"diagnostics.json")
     assert d.history.original_positions == positions
-    full = li.verify_cohort(x, discovery=li.load(out)).cleaned
+    full = li.verify_analysis(x, analysis=li.load(out)).cleaned
     assert full.X.cols == h.cols and full.positions == survivors
     args = dict(W=result.final.W, H=h, diagnostics=d, pass_name="cleaned")
     selected = li.Matrix(X[:, KEEP], cols=h.cols if cols else None, positions=survivors)
@@ -243,9 +245,9 @@ def test_positions_across_population_changes(cols, tmp_path):
 
 def test_initial_positions_increasing():
     x = li.Matrix(X, positions=(2, 3, 1, 4))
-    for func in (li.discover, li.discover_cohort):
+    for screen in (False, True):
         with pytest.raises(ValueError, match="positions"):
-            func(x, catalog=CATALOG, min_rank=1, max_rank=1, replicates=1, max_iter=1)
+            li.analyze(x, screen=screen, catalog=CATALOG, min_rank=1, max_rank=1, replicates=1, max_iter=1)
 
 
 def test_trailing_removal_still_requires_positions():
@@ -264,11 +266,11 @@ def test_trailing_removal_still_requires_positions():
 def test_equal_ratios_survive_standalone_trace_check(tmp_path):
     # Sequential binary64 accumulation can put a true zero Gini just below zero.
     x = np.tile([[3], [1]], (1, 5))
-    r = li.discover_cohort(x, catalog=CATALOG, max_rank=1, max_iter=1, replicates=1, seed=3)
+    r = li.analyze(x, screen=True, catalog=CATALOG, max_rank=1, max_iter=1, replicates=1, seed=3)
     d = li.load_diagnostics(li.save(r, tmp_path/"equal")/"diagnostics.json")
     assert d.screen.evidence[0].stop == "gate"
     assert li.verify(x, diagnostics=d, W=r.initial.W).scope == "full"
-    assert li.verify_cohort(x, discovery=r).cleaned is None
+    assert li.verify_analysis(x, analysis=r).cleaned is None
 
 
 @pytest.mark.parametrize("key", ["methods", "generator", "sampling", "ordering", "streams"])
@@ -280,7 +282,7 @@ def test_cohort_header_conventions(run, key):
 
 def test_named_single_pass_and_screen_with_source_positions(tmp_path):
     x = li.Matrix(X, cols=(2, "2", "Z", "B"), positions=(10, 20, 30, 40))
-    r = li.discover(x, catalog=CATALOG, seed=2, max_rank=1, max_iter=2, replicates=1)
+    r = li.analyze(x, catalog=CATALOG, seed=2, max_rank=1, max_iter=2, replicates=1).final
     path = li.save(r, tmp_path/"single")
     h = li.read_matrix(path/"exposures.tsv")
     assert h.cols == r.specimens and h.positions == x.positions
@@ -292,7 +294,7 @@ def test_named_single_pass_and_screen_with_source_positions(tmp_path):
 
 def test_typed_indices_and_control_flags(run):
     d = run.initial.diagnostics
-    for changed in (dict(selected_rank=True), dict(channel_partitions=True),
+    for changed in (dict(selected_rank=True), dict(panel_cost=True),
                     dict(specimen_limit=0), dict(tested_ranks=(True, 2))):
         with pytest.raises(ValueError):
             li.verify(X, diagnostics=li.Record(d, selection=li.Record(d.selection, **changed)),
@@ -318,9 +320,9 @@ def test_bootstrap_declaration_and_eligibility(run):
     disabled = li.Record(d, settings=li.Record(d.settings, bootstrap=False))
     with pytest.raises(ValueError, match="bootstrap"):
         li.verify(X, W=run.initial.W, diagnostics=disabled, pass_name="initial")
-    fixed = li.discover(X, catalog=CATALOG, min_rank=2, max_rank=2, bootstrap=False,
-                        seed=1, max_iter=1, replicates=1)
-    assert li.verify(X, discovery=fixed).rank == 2
+    fixed = li.analyze(X, catalog=CATALOG, min_rank=2, max_rank=2, bootstrap=False,
+                        seed=1, max_iter=1, replicates=1).final
+    assert li.verify(X, analysis=fixed).rank == 2
 
 
 @pytest.mark.parametrize("x, valid", [
@@ -328,8 +330,8 @@ def test_bootstrap_declaration_and_eligibility(run):
     ([[.1, 1], [.2, 1]], True),
 ])
 def test_recorded_bootstrap_trials(x, valid):
-    r = li.discover(x, catalog=CATALOG, bootstrap=False, seed=2, max_rank=1, replicates=1, max_iter=1)
-    assert li.verify(x, discovery=r).scope == "full"
+    r = li.analyze(x, catalog=CATALOG, bootstrap=False, seed=2, max_rank=1, replicates=1, max_iter=1).final
+    assert li.verify(x, analysis=r).scope == "full"
     d = li.Record(r.diagnostics, settings=li.Record(r.settings, bootstrap=True))
     # Without supplied draws the marker cannot establish which mode ran.
     if valid:
@@ -354,7 +356,7 @@ def test_failures_identify_the_pass_and_fit(run, name):
             li.verify(X, diagnostics=li.Record(d, **{name: altered}),
                       W=run.initial.W, pass_name="initial")
     with pytest.raises(ValueError, match=f"{name} pass.*exposures"):
-        li.verify_cohort(X, discovery=li.Record(run, **{name: li.Record(run[name], H=run[name].H+1)}))
+        li.verify_analysis(X, analysis=li.Record(run, **{name: li.Record(run[name], H=run[name].H+1)}))
 
 
 def test_total_error_reduction_does_not_require_pairwise_identity():
@@ -408,13 +410,13 @@ def test_methods_describe_only_the_operations_that_ran(run, tmp_path):
         assert observed.methods.rank_one == "pooled"
         assert observed.methods.fit == "cornet"
         assert "NNLS" in observed.methods.projection
-        assert observed.methods.selection == "channel_minimum"
-        assert observed.methods.prediction == "em_newton"
+        assert observed.methods.selection == "fully_penalized"
+        assert "prediction" not in observed.methods
         assert observed.methods.match == observed.methods.refit == "sparse_kl"
         assert observed.match.methods == {"match": "sparse_kl"}
         assert observed.refit.methods == {"refit": "sparse_kl"}
     for k in (1, 2):
-        r = li.discover(X, catalog=CATALOG, min_rank=k, max_rank=k, max_iter=1, replicates=1, seed=2)
+        r = li.analyze(X, catalog=CATALOG, min_rank=k, max_rank=k, max_iter=1, replicates=1, seed=2).final
         assert ("rank_one" in r.diagnostics.methods) == (k == 1)
         assert ("fit" in r.diagnostics.methods) == (k > 1)
     isolated = li.fit(X, 1, seed=2, max_iter=1)
@@ -424,14 +426,14 @@ def test_methods_describe_only_the_operations_that_ran(run, tmp_path):
 
 def test_same_panel_requires_identical_per_specimen_losses():
     x = np.array([[12, 7, 11, 31, 3], [9, 18, 7, 4, 3], [5, 9, 14, 3, 2], [8, 31, 5, 6, 19]])
-    run = li.discover(x, catalog=[[.6], [.25], [.1], [.05]], seed=46,
-                      replicates=1, max_rank=2, max_iter=2)
+    run = li.analyze(x, catalog=[[.6], [.25], [.1], [.05]], seed=46,
+                      replicates=1, max_rank=2, max_iter=2).final
     d = run.diagnostics
     a, b = d.ranks
     assert a.panel == b.panel
-    losses = b.channel_loss.copy()
+    losses = np.array(b.refit_objectives)
     losses[:2] = losses[:2][::-1]
-    assert losses[0] != losses[1] and losses.mean() == a.channel_loss.mean()
-    altered = li.Record(d, ranks=(a, li.Record(b, channel_loss=losses)))
+    assert losses[0] != losses[1] and losses.mean() == pytest.approx(np.mean(a.refit_objectives))
+    altered = li.Record(d, ranks=(a, li.Record(b, refit_objectives=tuple(losses.tolist()))))
     with pytest.raises(ValueError, match="identical panel"):
         li.verify(x, W=run.W, H=run.H, diagnostics=altered)
