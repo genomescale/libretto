@@ -43,7 +43,7 @@ def test_fixed_rank_experiment():
     assert "stable" not in result and result.supports[0] == 2 and result.mean_silhouette == 1
     np.testing.assert_allclose(result.match.B[:, 0], np.array([29, 19])/48, atol=1e-10)
     np.testing.assert_allclose(result.refit.E, np.array([[22, 2], [2, 22]])/3, atol=1e-10)
-    assert result.selection.channel_deviance[0] == pytest.approx(8.7888983093)
+    assert result.selection.channel_deviance[0] == pytest.approx(14.7285494713)
 
 
 def test_isolated_fit_and_zero_target(tmp_path):

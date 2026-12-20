@@ -104,7 +104,7 @@ def test_finite_extreme_filter_evidence(multiplier, tmp_path):
 
 
 def test_unrepresentable_held_out_loss_cannot_select_a_rank():
-    with pytest.raises(ArithmeticError, match="initial rank 1: nonfinite held-out channel deviance"):
+    with pytest.raises(ArithmeticError, match="initial rank 1: nonfinite training exposure in channel prediction"):
         li.discover(np.diag([1e308]*2), catalog=CATALOG, max_rank=1, replicates=2,
                     seed=0, max_iter=1, bootstrap=False)
 

@@ -7,7 +7,7 @@ import libretto as li
 X = np.array([[3, 1, 3, 3], [1, 3, 1, 1]])
 # K=1 initially matches the almost-flat reference. The two other references
 # jointly predict the withheld channels better. Both cleaned panels then tie.
-CATALOG = np.array([[.48, .75, .25], [.52, .25, .75]])
+CATALOG = np.array([[.435, .75, .25], [.565, .25, .75]])
 KEEP = (0, 2, 3)
 ROOT = 2**63 + 1
 
@@ -50,7 +50,7 @@ def test_specification_two_pass(run, tmp_path):
                    for f in rank.replicates)
         assert all(rank.retained == (0, 1) for rank in observed.ranks)
     assert tuple(row.panel for row in d.initial.ranks) == ((0,), (1, 2))
-    np.testing.assert_allclose(d.initial.selection.channel_deviance, [4.7404320059, 4.3944491547])
+    np.testing.assert_allclose(d.initial.selection.channel_deviance, [5.7213959416, 5.6411774979])
     np.testing.assert_allclose(d.cleaned.selection.channel_deviance, [0., 0.], atol=1e-14)
     np.testing.assert_allclose(result.initial.H, np.array([[66, 2, 66, 66], [2, 66, 2, 2]])/17)
     np.testing.assert_array_equal(result.initial.refit.E, [[0, 0, 0, 0], [4, 0, 4, 4], [0, 4, 0, 0]])
@@ -409,7 +409,7 @@ def test_methods_describe_only_the_operations_that_ran(run, tmp_path):
         assert observed.methods.fit == "cornet"
         assert "NNLS" in observed.methods.projection
         assert observed.methods.selection == "channel_minimum"
-        assert observed.methods.prediction == "multiplicative_updates"
+        assert observed.methods.prediction == "em_newton"
         assert observed.methods.match == observed.methods.refit == "sparse_kl"
         assert observed.match.methods == {"match": "sparse_kl"}
         assert observed.refit.methods == {"refit": "sparse_kl"}

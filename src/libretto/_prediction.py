@@ -4,6 +4,7 @@ from functools import cache
 import numpy as np
 from scipy.special import kl_div
 
+from ._kl import solve
 from .catalog import normalized_profiles
 from .data import Matrix
 from .settings import CHANNEL_PARTITIONS, SBS96_CHANNELS
@@ -27,6 +28,25 @@ def _prediction_rows(counts, catalog):
     return counts.values, catalog.values
 
 
+def _predict(training, held_out, observed):
+    """Fit training fractions and undo the conditioning on the training half."""
+    mass = training.sum(axis=0)
+    keep = mass > 0
+    mass = mass[keep]
+    conditional = training[:, keep] / mass
+    exposures = np.zeros((len(mass), observed.shape[1]))
+    for i, total in enumerate(observed.sum(axis=0)):
+        if total > 0:
+            weights, _, _, _ = solve(conditional, observed[:, i] / total, 0.)
+            # Each weight describes mutations seen on the training channels.
+            # A reference with half its mass there needs twice that exposure.
+            with np.errstate(over="ignore"):
+                exposures[:, i] = total * weights / mass
+    if not np.isfinite(exposures).all():
+        raise ArithmeticError("nonfinite training exposure in channel prediction")
+    return held_out[:, keep] @ exposures
+
+
 def scorer(counts: Matrix, catalog: Matrix, seed: int):
     """Return a panel scorer sharing the same partitions across all ranks.
 
@@ -42,39 +62,18 @@ def scorer(counts: Matrix, catalog: Matrix, seed: int):
     indices = {key: i for i, key in enumerate(catalog.cols)}
     rng = np.random.Generator(np.random.PCG64(seed))
     partitions = np.stack([rng.permutation(channels) for _ in range(CHANNEL_PARTITIONS)])
-    if channels % 2:
-        left, right = np.array_split(partitions, 2, axis=1)
-        directions = ((left, right), (right, left))
-    else:
-        # Interleave the two directions of each partition.
-        train = partitions.reshape(2 * len(partitions), channels // 2)
-        directions = ((train, train[np.arange(len(train)) ^ 1]),)
-    # Keep only indices between panels so the specimen-sized arrays
-    # stay bounded as the number of partitions increases.
-    batch_size = 40
-    batches = [(train[i:i+batch_size], test[i:i+batch_size]) for train, test in directions
-               for i in range(0, len(train), batch_size)]
+    left, right = np.array_split(partitions, 2, axis=1)
 
     @cache
     def score(panel: tuple[str | int, ...]) -> np.ndarray:
         if not panel or len(set(panel)) != len(panel) or any(key not in indices for key in panel):
             raise ValueError("expected a nonempty panel of distinct catalog references")
-        # Keep the temporary fit order deterministic even for mixed label types.
-        ordered = sorted(panel, key=_label_order)
-        basis = profiles[:, [indices[key] for key in ordered]]
+        basis = profiles[:, sorted(indices[key] for key in panel)]
         loss = np.zeros(specimens)
-        for train, test in batches:
-            observed = x[train]
-            totals = observed.sum(axis=(1, 2))[:, None, None]
-            fit = np.ascontiguousarray(basis[train])
-            denom = np.maximum(fit.sum(axis=1)[:, :, None], 1e-9)
-            shape = len(train), len(panel), specimens
-            h = np.broadcast_to(totals / len(panel) / specimens, shape).copy()
-            for _ in range(300):
-                ratio = observed / np.maximum(fit @ h, 1e-9)
-                h *= (fit.transpose(0, 2, 1) @ ratio) / denom
-            pred = np.maximum(basis[test] @ h, 1e-9)
-            loss += 2 * kl_div(x[test], pred).sum(axis=(0, 1))
+        for a, b in zip(left, right, strict=True):
+            for train, test in ((a, b), (b, a)):
+                pred = _predict(basis[train], basis[test], x[train])
+                loss += 2 * kl_div(x[test], np.maximum(pred, 1e-9)).sum(axis=0)
         loss /= len(partitions)
         if not np.isfinite(loss).all():
             raise ArithmeticError("nonfinite held-out channel deviance")

@@ -43,7 +43,7 @@ def methods(operation, ranks=()):
         return Record(screen="gini")
     if operation not in ("discover", "cohort") or not ranks:
         raise ValueError("expected a discovery operation and tested ranks")
-    used = dict(projection=SOLVER, match="sparse_kl", prediction="multiplicative_updates",
+    used = dict(projection=SOLVER, match="sparse_kl", prediction="em_newton",
                 selection="channel_minimum", refit="sparse_kl")
     if 1 in ranks:
         used["rank_one"] = "pooled"
