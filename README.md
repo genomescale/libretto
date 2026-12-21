@@ -9,6 +9,11 @@ exposures. Use standalone refitting if you already have a panel.
 
 [Quick start](#quick-start) · [Your data](#prepare-your-data) · [Read the results](#read-the-results) · [Troubleshooting](#troubleshooting) · [Guides](#guides)
 
+If you use [gritic-pipeline](https://github.com/VanLoo-lab/gritic-pipeline/blob/main/docs/advanced-operations.md#fit-signatures),
+its `fit-signatures` stage already runs Libretto by default. Configure
+cohort membership, specimen refits and bootstrap settings there. The
+commands below are for standalone analyses.
+
 ## Choose a command
 
 | What you have | What you want | Command |
@@ -105,17 +110,23 @@ Read `refit-S1/S1_signature_exposures.tsv` for the expected counts,
 fractions and assignment flags. A positive estimate sets `Assigned` to
 true. The flag alone gives no measure of uncertainty.
 
-For an SBS96 analysis, you can instead supply a GRITIC mutation table for
-one specimen. It needs `Ref`, `Alt` and a pyrimidine-oriented `Context`
-such as `TCA>T`. Replace the example ID and paths with your own.
+For an SBS96 refit, supply a [mutation table](docs/files.md#gritic-mutation-tables)
+for one specimen. Each SNV needs `Ref`, `Alt` and a pyrimidine-oriented
+`Context` such as `ACA>T`. In a pipeline workspace, use the file from
+`convert-inputs`. The file with the same name under `infer-cna-timing`
+lacks `Ref` and `Alt`. Replace `SAMPLE` and the catalog path with your own
+values.
 
 ```sh
-libretto refit --mutation-table SAMPLE_mutation_table.tsv --sample-id SAMPLE \
-    --catalog signatures_SBS96.tsv --output-dir refit-SAMPLE
+libretto refit \
+    --mutation-table results/samples/SAMPLE/convert-inputs/SAMPLE_mutation_table.tsv \
+    --sample-id SAMPLE --catalog signatures_SBS96.tsv --output-dir refit-SAMPLE
 ```
 
-You can pass the resulting `SAMPLE_signature_exposures.tsv` to SIGTIC
-with `--signature-exposures` and the same SBS96 catalog.
+To use this refit in SIGTIC, supply
+`--signature-exposures refit-SAMPLE/SAMPLE_signature_exposures.tsv` and
+`--cosmic-signatures signatures_SBS96.tsv` alongside the GRITIC and MUTIC
+results. Check that at least one signature is assigned.
 See [specimen outputs](docs/files.md#specimen-outputs) for reconstruction
 and assignment probabilities.
 

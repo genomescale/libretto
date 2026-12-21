@@ -61,6 +61,12 @@ in place of `--counts`. Supply a tab-separated table with unique headers
 including `Ref`, `Alt` and `Context`. Every row must belong to the requested
 specimen. When present, `Sample_ID` is checked on every row.
 
+In a gritic-pipeline run, take `SAMPLE_mutation_table.tsv` from
+`results/samples/SAMPLE/convert-inputs/`. The later GRITIC output under
+`infer-cna-timing` has different columns. Prepare the desired SNV set
+before refitting. The standalone reader counts rows without deduplicating
+them or applying read-depth, copy-number or genomic-region filters.
+
 For example, `C` to `T` with pyrimidine-oriented context `ACA>T` contributes
 one count to `A[C>T]A`. The complementary genomic alleles `G` and `A` with
 that same context give the same count. Each valid row contributes once.

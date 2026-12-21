@@ -57,7 +57,7 @@ and `.refit`. Without screening, `cohort.diagnostics.screen` is `None`.
 
 ### Keep matrix identities intact
 
-Both functions accept `li.Matrix` and two-dimensional numeric arrays.
+`li.analyze` accepts `li.Matrix` and two-dimensional numeric arrays.
 Counts have specimen columns. The catalog has reference columns. The
 CLI aligns the rows by channel label. In Python, insert this check just
 after reading the two matrices if their channel order may differ.
@@ -326,6 +326,7 @@ print(prediction.fitted, prediction.cosine)
 To reconstruct one specimen, pass `specimen=counts.cols[0]` to
 `li.reconstruct` with the complete original matrices. This keeps a leading
 axis of length one and limits the probability array to that specimen.
+
 ## Save, reload and verify
 
 ```python

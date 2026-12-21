@@ -39,6 +39,7 @@ specimens a pass requires at most D × N sparse refits. Each sparse search
 can visit several subsets, so the catalog, panel sizes and specimen
 spectra affect runtime. The pass reuses fits for identical panels and
 publishes the winning refit directly. A cleaned pass has its own cache.
+
 ## Reuse within a fit
 
 Each initial or cleaned population prepares its bootstrap probabilities
