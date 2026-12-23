@@ -305,13 +305,13 @@ For a changed, accepted step $\Delta x$, Libretto [checks two quantities](src/li
 
 The outer loop monitors a different quantity. With $M=PA$, the [checked objective](src/libretto/optimizer.py#L353-L367) combines the Poisson log likelihood with the Gaussian densities of the vectors.
 
-$$
+```math
 \begin{aligned}
 \mathcal L ={}& \sum_{f,n}\big[Z_{fn}\log M_{fn}-M_{fn}-\log\Gamma(1+Z_{fn})\big] \\
 &-\frac{(K+N)D}{2}\log(2\pi\tau)
 -\frac{\lVert U\rVert_F^2+\lVert V\rVert_F^2}{2\tau}.
 \end{aligned}
-$$
+```
 
 Here the squared Frobenius norm sums squared entries. The gamma function extends the [log-factorial term](https://www.biorxiv.org/content/10.64898/2026.09.14.751548v1.full.pdf#page=26) to fractional counts. Dropping this constant leaves the optimum unchanged but can change **when fitting stops**, because the test divides the absolute change by the magnitude of the previous objective, bounded below by $2^{-23}$.
 
@@ -454,10 +454,10 @@ Libretto matches the **full consensus** once at every rank. Each rank offers a p
 
 **Build a panel.** Let $C$ denote the catalog in this section. Normalize each column and match each consensus profile $p$ to a sparse mixture $Cw$ by minimizing
 
-$$
-D_{\rm KL}(p\Vert Cw)+\lambda\,\#\{j:w_j>0\},
+```math
+D_{\mathrm{KL}}(p\Vert Cw)+\lambda\,\#\{j:w_j>0\},
 \qquad w_j\ge 0,\quad \sum_j w_j=1.
-$$
+```
 
 At the default matching penalty $\lambda=0.01$, adding one active reference has to save about 0.01 nats of KL per unit of target mass to justify its cost. The [solver](src/libretto/_kl.py) searches subsets with bounds on the achievable score. A reference can enter a mixture jointly with others even when adding it alone would help little.
 

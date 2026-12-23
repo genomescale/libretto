@@ -87,11 +87,11 @@ Both spend $O(mD^2)$ work assembling the curvature for a vector. Sonata can reus
 
 The gradient for signature $k$ has a part fixed by the provisional counts $C_{kn}$ allocated to that signature in tumor $n$. The remaining terms depend on the current signature vector $u_k$ and its predicted rates $\rho_{kn}$. The tumor vectors $v_n$ stay fixed during this pass.
 
-$$
+```math
 g_k =
 \underbrace{\sum_n C_{kn}v_n}_{\text{fixed throughout the pass}}
 -\underbrace{\left(\sum_n \rho_{kn}v_n+u_k/\tau\right)}_{\text{changes with the signature vector}}.
-$$
+```
 
 **Both implementations reuse the fixed term.** [Sonata computes it once for each vector](https://github.com/parklab/Sonata/blob/50b72dce5ae536812b20e6ef1a173396c94c7862/src/sonata/models/_utils_cornet.py#L363) before invoking SciPy. [Libretto computes it for the whole pass](src/libretto/optimizer.py#L456-L459) with one matrix multiplication, $CV$. It then uses $C^\top U$ for the tumor pass with the updated signature vectors.
 

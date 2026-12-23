@@ -135,14 +135,14 @@ Rotating all embeddings together leaves the inner products and Gaussian densitie
 
 The monitored objective combines the Poisson log likelihood and Gaussian log densities,
 
-$$
+```math
 \begin{aligned}
 \mathcal L(P,A,U,V,\tau)
 ={}&\sum_{f,n}\left[Z_{fn}\log M_{fn}-M_{fn}-\log\Gamma(1+Z_{fn})\right]\\
 &-\frac{(K+N)D}{2}\log(2\pi\tau)
 -\frac{\lVert U\rVert_F^2+\lVert V\rVert_F^2}{2\tau}.
 \end{aligned}
-$$
+```
 
 Here $M=PA$, logarithms are natural, and the squared Frobenius norm sums all squared entries. The gamma term extends the count objective to fractional data. Even terms constant across iterations contribute to the absolute level of the objective used in the convergence criterion. There is no additional penalty on profiles or offsets.
 
@@ -166,7 +166,7 @@ Superscript $+$ denotes a quantity calculated in the current iteration. Unmarked
 
 ### Sample totals and allocation of counts
 
-Let $G=UV^\top$. The sample offset enforces $\sum_k A^+_{kn}=T_n$. With $z_{kn}=a_k+G_{kn}$, $m_n=\max_k z_{kn}$ and $s_n=\sum_k\exp(z_{kn}-m_n)$, the stable expressions are
+Let $G=UV^\top$. The sample offset enforces $`\sum_k A^+_{kn}=T_n`$. With $`z_{kn}=a_k+G_{kn}`$, $m_n=\max_k z_{kn}$ and $s_n=\sum_k\exp(z_{kn}-m_n)$, the stable expressions are
 
 $$
 b_n^+=\log T_n-m_n-\log s_n,\qquad
@@ -175,9 +175,9 @@ $$
 
 For integer counts, conditioning independent Poisson contributions on their sum gives a multinomial allocation. The expected number of mutations in channel $f$ of sample $n$ due to signature $k$ is
 
-$$
+```math
 Z_{fn}\frac{P_{fk}A^+_{kn}}{(PA^+)_{fn}}.
-$$
+```
 
 The same proportional allocation applies to fractional counts. Summing over channels gives expected signature contributions $C$. These contributions and the later profile update share one matrix of ratios,
 
@@ -217,11 +217,11 @@ $$
 
 Summing the expected allocations over samples gives the new channel totals per signature. Their normalized values determine the profiles,
 
-$$
+```math
 Q=P\odot\left(J(A^+)^\top\right),\qquad
 q_k=\sum_f Q_{fk},\qquad
 P^+_{fk}=\max\left(\epsilon,\frac{Q_{fk}}{q_k}\right).
-$$
+```
 
 For positive finite $q_k$, direct division or an equivalent evaluation preserves finite quotients even if $1/q_k$ would overflow. A nonpositive or nonfinite total instead gives the constant $\max(1/F,\epsilon)$ for that entire profile. The floored values stand even when their column sum exceeds one.
 
@@ -258,13 +258,13 @@ $$
 
 For unit-sum profiles, the terms in the expected complete-count log likelihood that depend on log exposures are $\sum_{k,n}(C_{kn}\eta_{kn}-\exp(\eta_{kn}))$. Adding the Gaussian term and retaining the terms that vary with $x$ gives the row objective $f$, gradient $g$ and negative Hessian $B$,
 
-$$
+```math
 \begin{aligned}
 f(x)&=q^\top x-\sum_i\rho_i-\frac{\lVert x\rVert_2^2}{2\tau},\\
 g&=q-L^\top\rho-x/\tau,\\
 B&=L^\top \mathrm{diag}(\rho)L+I_D/\tau.
 \end{aligned}
-$$
+```
 
 These expressions apply even when profile flooring has slightly increased the column sums. The positive diagonal term makes the row objective strictly concave. In finite precision, a large weighted Gram matrix can obscure this term.
 
@@ -292,12 +292,12 @@ The line search starts at a full step and halves the length $\gamma$ after each 
 
 The difference in objective values can be expressed in a form that preserves small gains,
 
-$$
+```math
 \begin{aligned}
 \Delta&=\gamma s-\frac{\gamma^2\lVert p\rVert_2^2}{2\tau}-\sum_i E_i(u_i),\\
 E_i(u)&=\rho_i\big(\exp(u)-1-u\big).
 \end{aligned}
-$$
+```
 
 Numerically equivalent evaluations are allowed. The following forms handle both cancellation and recovery from underflow.
 
@@ -361,7 +361,7 @@ When numerical uncertainty about a coefficient's sign could change a decision, r
 
 Although exposure fitting minimizes squared residuals, reconstruction quality is assessed by the generalized Kullback–Leibler divergence
 
-$$
+```math
 \mathcal D(X,M)=\sum_{f,n}d(X_{fn},M_{fn}),\qquad
 d(x,y)=
 \begin{cases}
@@ -369,7 +369,7 @@ x\log(x/y)-x+y,&x>0,\quad y>0,\\
 y,&x=0,\\
 +\infty,&x>0,\quad y=0.
 \end{cases}
-$$
+```
 
 The contribution of each entry is evaluated before summation. A sample error sums over a single column. The total error is the full sum without normalization or a square root. The internal diagnostic is $\mathcal D(Y,PA)$ with the pre-floor fitting data. The [MAD filter](#selecting-the-replicates-to-combine) uses $\mathcal D(X,WH)$ for each initial winner. This original-count error also describes each final winner and consensus. [Rank selection](#fully-penalized-score) compares the penalized refit scores of named panels.
 
@@ -400,7 +400,7 @@ Here $\pi$ runs over permutations and Section 6 defines $d_{\cos}$. A group's me
 
 **Tree.** Treat $D$ as squared dissimilarities. With $J=I-\mathbf 1\mathbf 1^\top/n$ and $G=-JDJ/2$, add $\max(0,-2\lambda_{\min}(G))$ to every off-diagonal entry of $D$ before taking square roots. This gives Euclidean distances for Ward linkage. The reference tree uses SciPy's `ward` on the condensed distances in replicate order. Silhouettes and medoid choices always use the original $D$.
 
-**Cuts.** Begin with the entire tree active. Visit its merges in reverse order, considering only active groups. A child qualifies when $10\,\mathrm{size}\ge n$, with the same $n$ throughout.
+**Cuts.** Begin with the entire tree active. Visit its merges in reverse order, considering only active groups. A child qualifies when $`10\,\mathrm{size}\ge n`$, with the same $n$ throughout.
 
 - If both children qualify, replace the parent with both. Score this partition and stop when the number of active groups reaches the limit.
 - If one qualifies, replace the parent with that child. Skip the small branch without consuming a split or scoring another partition at this group count.
@@ -464,11 +464,11 @@ Let the catalog be a finite nonnegative matrix with one row per channel and one 
 
 **One target.** For a unit-mass target $p$ and allowed references $\mathcal A$, minimize
 
-$$
+```math
 \sum_{f:p_f>0}p_f\log\frac{p_f}{(Cw)_f}
 +\lambda\,\#\{j:w_j>0\},
 \qquad \sum_j w_j=1,\quad w_j\ge 0,\quad w_j=0\text{ for }j\notin \mathcal A .
-$$
+```
 
 Positive target mass requires positive prediction in every occupied channel. An infeasible fit fails. Normalize before dropping any zero target channels from the calculation. For a fixed candidate subset the negative log-likelihood is convex in the weights.
 
@@ -476,7 +476,7 @@ Positive target mass requires positive prediction in every occupied channel. An 
 
 **Panel choice.** With $\lambda>0$, use branch and bound to compare subsets, reusing starting points within the search. For numerical ties between candidates prefer fewer active references, then the lexicographically earliest ordered tuple of their catalog positions. Record the unpenalized forward KL, penalized score, objective gap and count of distinct sets visited. With $\lambda=0$, solve once on the permitted panel. Some fitted weights may be zero. Both forms require a final objective gap of at most $10^{-8}$ nats per unit target mass.
 
-**Checking the gap.** For a fixed set of allowed references, let $L(w)=\sum_{f:p_f>0}p_f\log(Cw)_f$ and $g_j=\sum_{f:p_f>0}p_f C_{fj}/(Cw)_f$. For any other feasible mixture $v$, Jensen's inequality gives
+**Checking the gap.** For a fixed set of allowed references, let $`L(w)=\sum_{f:p_f>0}p_f\log(Cw)_f`$ and $`g_j=\sum_{f:p_f>0}p_f C_{fj}/(Cw)_f`$. For any other feasible mixture $v$, Jensen's inequality gives
 
 $$
 L(v)-L(w)\ \le\ \log(v^\top g)\ \le\ \log\max_{j\in\mathcal A} g_j .
@@ -507,10 +507,10 @@ Test all contributions simultaneously. After removals solve on the survivors onc
 
 For each candidate rank $K$, match the full consensus once. Let $P_K$ be the union of its positive reference names after optional cleanup, in catalog order. For an original count column $x_n$ with burden $b_n>0$, write $w_{Kn}$ for the sparse specimen refit on that panel and $q_{Kn}$ for its objective,
 
-$$
+```math
 q_{Kn}=D_{\mathrm{KL}}\!\left(x_n/b_n \,\Vert\, Cw_{Kn}\right)
     +\lambda_{\mathrm{refit}}\,\#\{j:w_{Kn,j}>0\}.
-$$
+```
 
 Take $q_{Kn}=0$ for a zero-burden column. Require positive total burden. Score each rank by
 
@@ -569,16 +569,16 @@ A successful experiment accounts for every requested sample, channel, candidate 
 
 The allocations in Section 3 conserve counts in two directions. Up to rounding, for each sample $n$ and each signature $k$,
 
-$$
+```math
 \sum_k A^+_{kn}=\sum_k C_{kn}=T_n,\qquad
 \sum_f Q_{fk}=\sum_n C_{kn}.
-$$
+```
 
 The second identity counts the same mutations by channel on the left and by sample on the right. Check it on the weighted channel counts $Q$ **before** profile normalization and flooring, when the update has a valid total. Normalize using the column sum of $Q$ as specified in Section 3. The two summation orders can round differently.
 
 For example, suppose the matrices just after the sample-total adjustment are
 
-$$
+```math
 Z=\begin{pmatrix}
 5/2&9/2\\
 3/2&2\\
@@ -593,11 +593,11 @@ A^+=\begin{pmatrix}
 8&4\\
 4&4
 \end{pmatrix}.
-$$
+```
 
 The expected allocations, weighted channel counts and updated profiles are
 
-$$
+```math
 C=\begin{pmatrix}
 7&9/2\\
 5&7/2
@@ -612,7 +612,7 @@ P^+=\begin{pmatrix}
 4/23&3/17\\
 9/23&10/17
 \end{pmatrix}.
-$$
+```
 
 Both identities hold with sample totals $(12,8)$ and signature totals $(11.5,8.5)$.
 
@@ -630,7 +630,7 @@ to appropriate numerical accuracy. Use these conditions to verify test solutions
 
 **Required projection.** For this isolated exposure fit, the columns of $W$ are profiles A, B, C and D in order. Use the original count vector $x$.
 
-$$
+```math
 W=\frac{1}{256}
 \begin{pmatrix}
 22&21&26&13\\
@@ -639,7 +639,7 @@ W=\frac{1}{256}
 199&200&200&214
 \end{pmatrix},
 \qquad x=(21,26,12,197)^\top.
-$$
+```
 
 The columns are linearly independent. The unique solution and the gradient of $\tfrac12\lVert Wh-x\rVert_2^2$ at that solution are
 
@@ -661,7 +661,7 @@ For example, admitting the omitted column with the most negative gradient and dr
 
 This isolated fit exercises both embedding passes and the order of updates. Use $F=N=K=2$, $D=1$, $Y=Z$ and the following supplied initial state. The rows of $Z$ and $P$ are channels. Start with zero offsets and $\tau=1$. Set the iteration cap and check interval to one.
 
-$$
+```math
 Z=\begin{pmatrix}
 1&9\\
 8&1
@@ -678,7 +678,7 @@ V=\begin{pmatrix}
 0.25\\
 -2
 \end{pmatrix}.
-$$
+```
 
 The initial objective is $-51.929127347033$. The sample totals are $(9,10)$. The first rows of $A^+$ and $C$ are $(5.059588507972,1.192029220221)$ and $(2.228223363878,2.914871056117)$ respectively. Subtract each from the totals for its second row. The updated offsets in sample and signature order are
 
@@ -824,10 +824,10 @@ An active-set method can admit a column that improves the fit and solve unconstr
 
 One option when any $u_j<0$ is to take the largest feasible step along that segment,
 
-$$
+```math
 \alpha=\min_{j:\,u_j<0}\frac{h_j}{h_j-u_j},
 \qquad h_{\mathrm{next}}=h+\alpha(u-h).
-$$
+```
 
 Use the same column order for both vectors, with zero for a newly admitted column in $h$. Set all coefficients reaching zero together at the first boundary to zero and solve again on the remaining columns. A later optimality check can readmit a column. A coefficient still positive at the boundary can remain in the fit even if its trial value was negative. A zero-length step calls for a change in the working set or another way to make progress. Other NNLS methods can satisfy the same [projection checks](#nnls-refinement-checks).
 
