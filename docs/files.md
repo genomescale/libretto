@@ -308,9 +308,9 @@ both appear on the same plain axis.
 The CLI recognizes the full set of 96 standard labels, such as `A[C>T]A`,
 or an explicit `SBS96` channel declaration. Other systems use `channel` in
 place of `SBS96`, as in `S1_channel_counts.tsv` for the two-channel example.
-These are point estimates. The pipeline can additionally bootstrap specimen-level
-uncertainty. Zero-burden inputs have all-zero exposures and no cosine
-similarity. SIGTIC requires at least one positive exposure.
+These are point estimates. Zero-burden inputs have all-zero exposures and
+no cosine similarity. The standalone SIGTIC command requires at least one
+positive exposure when using `--signature-exposures`.
 
 ### Diagnostic files
 

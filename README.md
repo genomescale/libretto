@@ -9,10 +9,10 @@ exposures. Use standalone refitting if you already have a panel.
 
 [Quick start](#quick-start) · [Your data](#prepare-your-data) · [Read the results](#read-the-results) · [Troubleshooting](#troubleshooting) · [Guides](#guides)
 
-If you use [gritic-pipeline](https://github.com/VanLoo-lab/gritic-pipeline/blob/main/docs/advanced-operations.md#fit-signatures),
-its `fit-signatures` stage already runs Libretto by default. Configure
-cohort membership, specimen refits and bootstrap settings there. The
-commands below are for standalone analyses.
+Libretto runs independently of [gritic-pipeline](https://github.com/VanLoo-lab/gritic-pipeline).
+The pipeline uses Parhelion for cohort fitting. You can still use a
+[converted mutation table](docs/files.md#gritic-mutation-tables) from a
+workspace for a standalone Libretto refit.
 
 ## Choose a command
 
@@ -123,7 +123,7 @@ libretto refit \
     --sample-id SAMPLE --catalog signatures_SBS96.tsv --output-dir refit-SAMPLE
 ```
 
-To use this refit in SIGTIC, supply
+To use this refit with the standalone SIGTIC command, supply
 `--signature-exposures refit-SAMPLE/SAMPLE_signature_exposures.tsv` and
 `--cosmic-signatures signatures_SBS96.tsv` alongside the GRITIC and MUTIC
 results. Check that at least one signature is assigned.
