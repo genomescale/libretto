@@ -5,6 +5,12 @@
 This guide is for contributors changing Libretto or reproducing numerical
 checks. For analysis settings, start with [configuring discovery](advanced.md#configure-discovery).
 
+## Release numbering
+
+Reserve `0.5.0` for the first external GRITIC Suite release. For each internal
+change, increment the `0.4.x` patch version by `0.0.1` (for example, `0.4.23`
+to `0.4.24`).
+
 ## Set up a checkout
 
 Use Python 3.12 or newer and an activated virtual environment. From the
@@ -14,7 +20,8 @@ and the `libretto` command.
 
 ```sh
 python -m pip install -e '.[test]'
-python -c "import libretto as li; print(li.__file__, li.__version__)"
+python -c "import libretto as li; print(li.__file__)"
+libretto --version
 libretto defaults
 python -m pytest -q
 ```

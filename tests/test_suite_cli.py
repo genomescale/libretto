@@ -2,6 +2,7 @@
 import csv
 import gzip
 import hashlib
+from importlib.metadata import version
 import json
 
 import numpy as np
@@ -88,6 +89,7 @@ def test_standalone_cli_and_messages(tmp_path, capsys):
     assert not hasattr(result.initial.ranks[1], "fits")
     assert result.final.match.channels == ("a", "b")
     report = json.loads((dest / "Lung_libretto_diagnostics.json").read_text())
+    assert report["version"] == result.diagnostics.producer.version == version("libretto")
     assert report["seed"] == 123 and report["rank"] == result.final.rank
     assert report["settings"] == dict(result.final.settings)
     assert result.final.selection.rule == "fully_penalized"
@@ -159,7 +161,8 @@ def test_cli_defaults_failures_and_version(tmp_path, capsys):
     assert exc.value.code == 2 and "unrecognized arguments: --catalog" in capsys.readouterr().err
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
-    assert exc.value.code == 0 and capsys.readouterr().out.strip() == f"libretto {li.__version__}"
+    assert exc.value.code == 0
+    assert capsys.readouterr() == (f"libretto {version('libretto')}\n", "")
     out = tmp_path / "absent"
     args = ["refit", "--catalog", "missing.tsv", "--mutation-table", "input.tsv", "--output-dir", str(out)]
     with pytest.raises(SystemExit):

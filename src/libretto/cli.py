@@ -1,6 +1,7 @@
 """Learn mutational signatures and estimate named exposures in a single analysis."""
 import argparse
 import csv
+from importlib.metadata import version
 import json
 import logging
 from pathlib import Path
@@ -12,8 +13,7 @@ import warnings
 from .inputs import align_catalog, load_counts
 from .storage import _publish, check_destination, encode, read_catalog, read_json, write_json
 from .tables import specimen_tables
-from . import (__version__, analyze, defaults, fingerprint, fit, load, match,
-               read_matrix, refit, screen)
+from . import analyze, defaults, fingerprint, fit, load, match, read_matrix, refit, screen
 
 
 _ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -40,7 +40,7 @@ def _catalog_name(name):
 
 def parser():
     root = argparse.ArgumentParser(prog=__package__, description=__doc__, allow_abbrev=False)
-    root.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    root.add_argument("--version", action="version", version=f"%(prog)s {version(root.prog)}")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("defaults", allow_abbrev=False, help="print scientific settings as JSON")
     operations = {
@@ -208,7 +208,7 @@ def _run(command, args, notices):
                             catalog_digest, notices)
         if diagnostics:
             run = result.final if command == "analyze" else result
-            summary = dict(tool=__package__, version=__version__, operation=command,
+            summary = dict(tool=__package__, version=result.diagnostics.producer.version, operation=command,
                            methods=encode(result.diagnostics.methods),
                            inputs=files, warnings=[*notices, *encode(result.warnings)],
                            outputs=sorted(p.name for p in stage.iterdir()),

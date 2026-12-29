@@ -1,5 +1,6 @@
 """One authoritative copy of each discovery decision in a result bundle."""
 import hashlib
+from importlib.metadata import version
 import json
 
 import numpy as np
@@ -24,7 +25,7 @@ def test_rank_evidence_and_detailed_fits(tmp_path):
     result = li.analyze(X, catalog=CATALOG, max_rank=2, replicates=2, max_iter=2, detail=True, seed=0).final
     path = li.save(result, tmp_path / "analysis")
     evidence = json.loads((path / "diagnostics.json").read_text())
-    assert evidence["package"] == "libretto" and evidence["producer"]["version"] == li.__version__
+    assert evidence["package"] == "libretto" and evidence["producer"]["version"] == version("libretto")
     assert "format" not in evidence and "format" not in json.loads((path / "manifest.json").read_text())
     assert all("sample_errors" not in f for r in evidence["ranks"] for f in r["replicates"])
     data = (path / "result.json").read_text()
@@ -58,7 +59,7 @@ def test_incomplete_evidence_and_mixed_payloads(tmp_path):
     old.write_text(json.dumps(evidence))
     with pytest.raises(ValueError):
         li.load_diagnostics(old)
-    evidence["producer"]["version"] = li.__version__
+    evidence["producer"]["version"] = version("libretto")
     _refresh(path, "diagnostics.json", dict(evidence, seed=0))
     with pytest.raises(ValueError):
         li.load(path)

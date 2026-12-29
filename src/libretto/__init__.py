@@ -6,19 +6,18 @@ import platform
 from .data import Matrix, Record, fingerprint
 from .storage import load, load_diagnostics, read_matrix, save
 
-__version__ = version(__name__)
-
 
 @cache
-def _library_versions():
-    return tuple((name, version(name))
-                 for name in ("numpy", "scipy", "numba", "llvmlite", "threadpoolctl"))
+def _versions():
+    libraries = ("numpy", "scipy", "numba", "llvmlite", "threadpoolctl")
+    return version(__name__), tuple((name, version(name)) for name in libraries)
 
 
 def provenance() -> dict:
     """Describe Libretto and its numerical dependencies in a fresh mapping."""
-    return dict(package=__name__, version=__version__, python=platform.python_version(),
-                build=platform.platform(), libraries=dict(_library_versions()),
+    package_version, libraries = _versions()
+    return dict(package=__name__, version=package_version, python=platform.python_version(),
+                build=platform.platform(), libraries=dict(libraries),
                 arithmetic="binary64")
 
 
