@@ -8,8 +8,8 @@ checks. For analysis settings, start with [configuring discovery](advanced.md#co
 ## Release numbering
 
 Reserve `0.5.0` for the first external GRITIC Suite release. For each internal
-change, increment the `0.4.x` patch version by `0.0.1` (for example, `0.4.24`
-to `0.4.25`).
+change, increment the `0.4.x` patch version by `0.0.1` (for example, `0.4.25`
+to `0.4.26`).
 
 ## Set up a checkout
 
